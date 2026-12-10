@@ -82,3 +82,13 @@ next-env.d.ts
 !.env.example
 !/backend/.env.example
 !/frontend/.env.example
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc
