@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from motor.motor_asyncio import AsyncIOMotorClient
 import socketio
+from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError, ServerSelectionTimeoutError, DuplicateKeyError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -104,7 +105,18 @@ COOKIE_SAMESITE = os.environ.get(
 ).strip().lower()
 COOKIE_DOMAIN = os.environ.get("COOKIE_DOMAIN")
 MATCH_PENDING_TTL_SECONDS = int(os.environ.get("MATCH_PENDING_TTL_SECONDS", "30"))
-MATCH_QUEUE_TTL_SECONDS = int(os.environ.get("MATCH_QUEUE_TTL_SECONDS", "90"))
+# A waiting client refreshes its queue state on every poll (650 ms), so a short
+# TTL only expires users who stopped polling (closed tab, lost network).
+MATCH_QUEUE_TTL_SECONDS = int(os.environ.get("MATCH_QUEUE_TTL_SECONDS", "20"))
+# Upper bound on queue entries one FindMatch call inspects before giving up and
+# waiting, so a long run of stale or incompatible entries cannot stall a request.
+MATCH_SCAN_LIMIT = int(os.environ.get("MATCH_SCAN_LIMIT", "8"))
+ACCESS_TOKEN_TTL_MINUTES = int(os.environ.get("ACCESS_TOKEN_TTL_MINUTES", "720"))
+REFRESH_TOKEN_TTL_DAYS = int(os.environ.get("REFRESH_TOKEN_TTL_DAYS", "30"))
+OTP_MAX_VERIFY_ATTEMPTS = int(os.environ.get("OTP_MAX_VERIFY_ATTEMPTS", "5"))
+LOGIN_LOCKOUT_FAILURES = 5
+LOGIN_LOCKOUT_MINUTES = 15
+CALL_PARTICIPANTS_CACHE_TTL_SECONDS = 600
 BLOCK_CACHE_TTL_SECONDS = int(os.environ.get("BLOCK_CACHE_TTL_SECONDS", "30"))
 BLOCK_CACHE_MAX_ENTRIES = int(os.environ.get("BLOCK_CACHE_MAX_ENTRIES", "50000"))
 OTP_VERIFICATION_TTL_MINUTES = int(os.environ.get("OTP_VERIFICATION_TTL_MINUTES", "30"))
@@ -163,7 +175,7 @@ AUTH_COOKIE_KWARGS = {
     "httponly": True,
     "secure": COOKIE_SECURE,
     "samesite": COOKIE_SAMESITE,
-    "max_age": 7 * 24 * 60 * 60,
+    "max_age": ACCESS_TOKEN_TTL_MINUTES * 60,
     "path": "/",
 }
 
@@ -171,7 +183,7 @@ REFRESH_COOKIE_KWARGS = {
     "httponly": True,
     "secure": COOKIE_SECURE,
     "samesite": COOKIE_SAMESITE,
-    "max_age": 30 * 24 * 60 * 60,
+    "max_age": REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60,
     "path": "/",
 }
 
@@ -184,8 +196,14 @@ DAILY_READY = bool(DAILY_ENABLED and DAILY_API_KEY and DAILY_DOMAIN)
 DAILY_API_BASE_URL = "https://api.daily.co/v1"
 
 RATE_LIMITS = {
-    "auth_send_otp": (3, OTP_RATE_LIMIT_WINDOW_MINUTES * 60),
-    "auth_login": (10, 15 * 60),
+    # OTP emails per client IP across all addresses (the per-address limit of
+    # OTP_RATE_LIMIT_MAX_REQUESTS per window is kept in MongoDB).
+    "auth_send_otp_ip": (60, 60 * 60),
+    # Failed logins per client IP across all accounts, and per account across
+    # all IPs. The per-(IP, account) lockout is kept in MongoDB.
+    "auth_login_fail_ip": (50, 15 * 60),
+    "auth_login_fail_account": (20, 15 * 60),
+    "auth_refresh": (30, 60),
     "profile_update": (10, 10 * 60),
     "friend_add": (20, 10 * 60),
     "match_find": (240, 60),
@@ -261,6 +279,8 @@ INDIAN_COLLEGE_DOMAINS = [
     "ac.in", "edu.in", "ernet.in",
 ]
 
+INDIAN_COLLEGE_DOMAINS_SET = frozenset(INDIAN_COLLEGE_DOMAINS)
+
 # Placeholder domains used for local testing only. They are accepted solely
 # when APP_ENV == "development" (subdomains included) and rejected everywhere
 # else, even though they would otherwise pass the .ac.in / .edu.in suffix rule.
@@ -282,8 +302,10 @@ def is_valid_college_email(email: str) -> bool:
     if is_dev_only_test_domain(domain):
         return APP_ENV == "development"
 
-    # Direct domain match
-    if domain in INDIAN_COLLEGE_DOMAINS:
+    # Whitelisted domain or one of its sub-domains (e.g. student.nitt.edu).
+    # Matching is on whole labels, so look-alikes such as evilnitt.edu or
+    # nitt.edu.example.com are rejected.
+    if domain_matches_whitelist(domain, INDIAN_COLLEGE_DOMAINS_SET):
         return True
 
     # Check if domain ends with common Indian education suffixes
@@ -292,6 +314,11 @@ def is_valid_college_email(email: str) -> bool:
             return True
 
     return False
+
+
+def domain_matches_whitelist(domain: str, whitelist: frozenset) -> bool:
+    labels = domain.split(".")
+    return any(".".join(labels[index:]) in whitelist for index in range(len(labels) - 1))
 
 
 # Display names for well-known institutions, keyed by email domain. Lookup
@@ -874,6 +901,94 @@ async def are_users_blocked_cached(user_id: str, other_user_id: str) -> bool:
     return blocked
 
 
+def block_events_channel() -> str:
+    return redis_key("events", "block-cache")
+
+
+def apply_block_cache_event(pair_key: str, blocked: Optional[bool]) -> None:
+    """Apply a block-cache change received from any instance. `blocked=None`
+    means "forget this pair" (an unblock: the other direction may still be
+    blocked, so the next lookup must go back to MongoDB)."""
+    if blocked is None:
+        block_pair_cache.pop(pair_key, None)
+        return
+    if len(block_pair_cache) >= BLOCK_CACHE_MAX_ENTRIES:
+        block_pair_cache.clear()
+    block_pair_cache[pair_key] = (utcnow().timestamp() + BLOCK_CACHE_TTL_SECONDS, blocked)
+
+
+async def publish_block_change(user_id: str, other_user_id: str, blocked: Optional[bool]) -> None:
+    """Update this instance's block cache and tell every other instance over
+    Redis publish/subscribe, so a new block takes effect everywhere at once
+    instead of after the other instances' cache entries expire."""
+    pair_key = block_pair_cache_key(user_id, other_user_id)
+    apply_block_cache_event(pair_key, blocked)
+    if redis_client is None:
+        return
+    try:
+        await redis_client.publish(block_events_channel(), json_dumps({"pair": pair_key, "blocked": blocked}))
+    except RedisError as exc:
+        logger.warning("Could not publish block-cache change: %s", exc)
+
+
+async def listen_for_block_changes() -> None:
+    """Background task: apply block-cache changes published by any instance."""
+    while True:
+        pubsub = None
+        try:
+            pubsub = redis_client.pubsub()
+            await pubsub.subscribe(block_events_channel())
+            async for message in pubsub.listen():
+                if message.get("type") != "message":
+                    continue
+                event = json_loads(message.get("data"))
+                pair_key = event.get("pair")
+                if isinstance(pair_key, str) and "|" in pair_key:
+                    blocked = event.get("blocked")
+                    apply_block_cache_event(pair_key, None if blocked is None else bool(blocked))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # connection loss: resubscribe after a pause
+            logger.warning("Block-cache listener error, retrying: %s", exc)
+            await asyncio.sleep(1)
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.aclose()
+                except Exception:
+                    pass
+
+
+# Participants of a call never change, so relays look them up once per call.
+call_participants_cache: Dict[str, tuple[float, tuple]] = {}
+
+
+async def get_call_participants(call_id: Optional[str]) -> tuple:
+    if not call_id or not isinstance(call_id, str):
+        return ()
+    cached = call_participants_cache.get(call_id)
+    now_ts = utcnow().timestamp()
+    if cached and cached[0] > now_ts:
+        return cached[1]
+
+    call = await db.call_history.find_one({"call_id": call_id}, {"_id": 0, "participants": 1})
+    participants = tuple(call.get("participants", [])) if call else ()
+    if participants:
+        if len(call_participants_cache) >= BLOCK_CACHE_MAX_ENTRIES:
+            call_participants_cache.clear()
+        call_participants_cache[call_id] = (now_ts + CALL_PARTICIPANTS_CACHE_TTL_SECONDS, participants)
+    return participants
+
+
+async def relay_allowed(user_id: str, target_id: str, call_id: Optional[str]) -> bool:
+    """A signalling or chat relay is allowed only between the two participants
+    of the call it names, and only while the pair is not blocked."""
+    participants = await get_call_participants(call_id)
+    if user_id not in participants or target_id not in participants or user_id == target_id:
+        return False
+    return not await are_users_blocked_cached(user_id, target_id)
+
+
 async def enforce_not_blocked(user_id: str, other_user_id: str) -> None:
     if await are_users_blocked(user_id, other_user_id):
         raise HTTPException(status_code=403, detail="This interaction is unavailable due to a block.")
@@ -935,6 +1050,23 @@ async def enforce_rate_limit(
     if current > limit:
         detail = override_message or "Too many requests. Please slow down."
         raise HTTPException(status_code=429, detail=detail)
+
+
+async def peek_rate_limit(key: str, limit_name: str) -> bool:
+    """True when `key` has already reached its limit (without counting a hit)."""
+    limit, window_seconds = RATE_LIMITS[limit_name]
+    if redis_client is not None:
+        current = decode_redis_string(await redis_client.get(redis_key("rate", key)))
+        return int(current or 0) >= limit
+
+    cutoff = utcnow().timestamp() - window_seconds
+    attempts = in_memory_rate_limits.get(key, [])
+    return sum(1 for attempt in attempts if attempt >= cutoff) >= limit
+
+
+async def count_rate_limit_hit(key: str, limit_name: str) -> None:
+    limit, window_seconds = RATE_LIMITS[limit_name]
+    await increment_rate_limit(key, limit, window_seconds)
 
 
 async def socket_rate_limited(sid: str, key: str, limit_name: str, detail: str) -> bool:
@@ -1087,6 +1219,177 @@ async def create_match(user1: Dict[str, str], user2: Dict[str, str]) -> Dict[str
     }
 
 
+MATCH_CLAIM_TTL_SECONDS = 10
+
+
+def queue_state_is_claimed(state: Optional[Dict[str, str]]) -> bool:
+    return bool(state and state.get("claimed"))
+
+
+async def claim_match_queue_state(user_id: str) -> Optional[Dict[str, str]]:
+    """Atomically take a waiting user for pairing. The live queue state is
+    swapped for a short-lived `claimed` marker in one step, and only the
+    request that saw the live state may pair that user. A second claimer sees
+    the marker and backs off, and the user's own poll sees it and waits for
+    the pending match instead of starting a second search, so nobody can be
+    paired twice even if the queue list holds duplicate entries."""
+    if redis_client is None:
+        state = match_queue_states.get(user_id)
+        if not state or queue_state_is_claimed(state):
+            return None
+        match_queue_states[user_id] = {"claimed": "1"}
+        return dict(state)
+
+    state_key = match_queue_state_key(user_id)
+    async with redis_client.pipeline(transaction=True) as pipe:
+        pipe.get(state_key)
+        pipe.set(state_key, json_dumps({"claimed": "1"}), ex=MATCH_CLAIM_TTL_SECONDS, xx=True)
+        raw_state, _ = await pipe.execute()
+    if raw_state is None:
+        return None
+    state = json_loads(raw_state)
+    return None if queue_state_is_claimed(state) else state
+
+
+async def peek_queue(queue: str, count: int) -> List[str]:
+    if redis_client is None:
+        return list(matching_queues.get(queue, [])[:count])
+    return [decode_redis_string(item) for item in await redis_client.lrange(queue, 0, count - 1)]
+
+
+async def requeue_front(queue: str, user_ids: List[str]) -> None:
+    """Put skipped candidates back at the head of the queue in their order."""
+    if not user_ids:
+        return
+    if redis_client is None:
+        existing = [user_id for user_id in matching_queues.get(queue, []) if user_id not in user_ids]
+        matching_queues[queue] = list(dict.fromkeys(user_ids)) + existing
+        return
+    await redis_client.lpush(queue, *reversed(user_ids))
+    await redis_client.expire(queue, MATCH_QUEUE_TTL_SECONDS)
+
+
+async def remove_queue_entries(queue: str, user_id: str) -> None:
+    if redis_client is None:
+        remaining = [queued for queued in matching_queues.get(queue, []) if queued != user_id]
+        if remaining:
+            matching_queues[queue] = remaining
+        else:
+            matching_queues.pop(queue, None)
+        return
+    await redis_client.lrem(queue, 0, user_id)
+
+
+async def is_compatible_candidate(
+    user_id: str,
+    mode: str,
+    college: str,
+    candidate_state: Dict[str, str],
+    candidate_id: str,
+) -> bool:
+    if mode == "cross_college" and candidate_state.get("college") == college:
+        return False
+    return not await are_users_blocked_cached(user_id, candidate_id)
+
+
+def match_party(user_id: str, state: Dict[str, str], fallback_mode: str) -> Dict[str, str]:
+    return {
+        "user_id": user_id,
+        "mode": state.get("mode", fallback_mode),
+        "college": state.get("college", ""),
+        "wifi": state.get("wifi", ""),
+    }
+
+
+async def scan_queue_for_partner(
+    user_id: str,
+    queue: str,
+    mode: str,
+    college: str,
+) -> Optional[tuple[str, Dict[str, str]]]:
+    """Pop up to MATCH_SCAN_LIMIT entries from the head of `queue` looking for
+    a partner. Stale entries (no live queue state) and the requester's own old
+    entries are dropped; incompatible candidates (same college in cross-college
+    mode, or a blocked pair) are set aside and put back at the head in order."""
+    skipped: List[str] = []
+    partner: Optional[tuple[str, Dict[str, str]]] = None
+    for _ in range(MATCH_SCAN_LIMIT):
+        candidate_id = await pop_queued_user(queue)
+        if not candidate_id:
+            break
+        if candidate_id == user_id or candidate_id in skipped:
+            continue
+        candidate_state = await get_match_queue_state(candidate_id)
+        if (
+            not candidate_state
+            or queue_state_is_claimed(candidate_state)
+            or candidate_state.get("queue") != queue
+        ):
+            continue
+        if not await is_compatible_candidate(user_id, mode, college, candidate_state, candidate_id):
+            skipped.append(candidate_id)
+            continue
+        claimed_state = await claim_match_queue_state(candidate_id)
+        if claimed_state is None:
+            continue
+        partner = (candidate_id, claimed_state)
+        break
+
+    await requeue_front(queue, skipped)
+    return partner
+
+
+async def claim_waiting_partner(
+    user_id: str,
+    queue: str,
+    mode: str,
+    college: str,
+    wifi: str,
+) -> Optional[Dict[str, Any]]:
+    """Repair step for a user who is already waiting. Two users can both find
+    an empty queue and enqueue at the same moment; neither would ever pop the
+    other. On each poll the waiting user looks at the entries *ahead* of it and
+    claims the first compatible one. Only looking ahead means two waiting users
+    never try to claim each other at once."""
+    entries = await peek_queue(queue, MATCH_SCAN_LIMIT + 1)
+    if user_id not in entries:
+        if len(entries) <= MATCH_SCAN_LIMIT:
+            # Our entry was dropped (e.g. by a scan that raced a state refresh):
+            # put it back so the user keeps being visible to new arrivals.
+            await enqueue_user(user_id, queue)
+        return None
+
+    for candidate_id in entries[: entries.index(user_id)]:
+        if candidate_id == user_id:
+            continue
+        candidate_state = await get_match_queue_state(candidate_id)
+        if queue_state_is_claimed(candidate_state):
+            continue
+        if not candidate_state or candidate_state.get("queue") != queue:
+            await remove_queue_entries(queue, candidate_id)
+            continue
+        if not await is_compatible_candidate(user_id, mode, college, candidate_state, candidate_id):
+            continue
+
+        own_state = await claim_match_queue_state(user_id)
+        if own_state is None:
+            return None  # someone just paired us; the pending match will arrive
+        partner_state = await claim_match_queue_state(candidate_id)
+        if partner_state is None:
+            await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
+            return None
+        await remove_queue_entries(queue, user_id)
+        await remove_queue_entries(queue, candidate_id)
+        match = await create_match(
+            match_party(user_id, own_state, mode),
+            match_party(candidate_id, partner_state, mode),
+        )
+        await clear_match_queue_state(user_id)
+        await clear_match_queue_state(candidate_id)
+        return match
+    return None
+
+
 async def find_match(
     user_id: str,
     mode: Literal["same_college", "same_wifi", "cross_college"],
@@ -1096,48 +1399,36 @@ async def find_match(
     queue = queue_key_for(mode, college=college, wifi=wifi)
     current_state = await get_match_queue_state(user_id)
 
+    if queue_state_is_claimed(current_state):
+        return None  # another request is pairing this user right now
+
     if current_state:
         current_queue = current_state.get("queue")
         if current_queue == queue:
             await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
             if redis_client is not None:
                 await redis_client.expire(queue, MATCH_QUEUE_TTL_SECONDS)
-            return None
+            return await claim_waiting_partner(user_id, queue, mode, college, wifi)
         await remove_user_from_queues(user_id)
 
-    candidate_id = await pop_queued_user(queue)
-    if not candidate_id:
+    partner = await scan_queue_for_partner(user_id, queue, mode, college)
+    if partner is None:
         await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
         await enqueue_user(user_id, queue)
         return None
 
-    candidate_state = await get_match_queue_state(candidate_id)
-    if candidate_id == user_id or not candidate_state or candidate_state.get("queue") != queue:
-        await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
-        await enqueue_user(user_id, queue)
-        return None
-
-    if mode == "cross_college" and candidate_state.get("college") == college:
-        await enqueue_user(candidate_id, queue)
-        await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
-        await enqueue_user(user_id, queue)
-        return None
-
-    await clear_match_queue_state(candidate_id)
-    return await create_match(
+    candidate_id, candidate_state = partner
+    match = await create_match(
         {
             "user_id": user_id,
             "mode": mode,
             "college": college,
             "wifi": wifi,
         },
-        {
-            "user_id": candidate_id,
-            "mode": candidate_state.get("mode", mode),
-            "college": candidate_state.get("college", ""),
-            "wifi": candidate_state.get("wifi", ""),
-        },
+        match_party(candidate_id, candidate_state, mode),
     )
+    await clear_match_queue_state(candidate_id)
+    return match
 
 
 async def get_pending_match(user_id: str) -> Optional[Dict[str, Any]]:
@@ -1701,18 +1992,50 @@ def create_access_token(user_id: str, email: str) -> str:
     payload = {
         "sub": user_id,
         "email": email,
-        "exp": utcnow() + timedelta(days=7),
+        "exp": utcnow() + timedelta(minutes=ACCESS_TOKEN_TTL_MINUTES),
         "type": "access"
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
-def create_refresh_token(user_id: str) -> str:
+def create_refresh_token(user_id: str, jti: Optional[str] = None) -> str:
     payload = {
         "sub": user_id,
-        "exp": utcnow() + timedelta(days=30),
-        "type": "refresh"
+        "exp": utcnow() + timedelta(days=REFRESH_TOKEN_TTL_DAYS),
+        "type": "refresh",
+        "jti": jti or uuid.uuid4().hex,
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+async def issue_session_tokens(response: Response, user_id: str, email: str) -> str:
+    """Create an access token and a rotating refresh token, record the refresh
+    token's id so it can be rotated or revoked, and set both cookies."""
+    jti = uuid.uuid4().hex
+    now = utcnow()
+    await db.refresh_tokens.insert_one(
+        {
+            "jti": jti,
+            "user_id": user_id,
+            "revoked": False,
+            "created_at": now,
+            "expires_at": now + timedelta(days=REFRESH_TOKEN_TTL_DAYS),
+        }
+    )
+    access_token = create_access_token(user_id, email)
+    set_auth_cookies(response, access_token, create_refresh_token(user_id, jti))
+    return access_token
+
+
+def decode_refresh_token_value(token: str) -> Dict[str, Any]:
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid session.")
+    if payload.get("type") != "refresh" or not payload.get("jti") or not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="Invalid session.")
+    return payload
 
 # Auth helper
 async def get_current_user(request: Request) -> dict:
@@ -1748,6 +2071,7 @@ async def lifespan(app: FastAPI):
         redis_reachable = await ping_redis()
     else:
         redis_client = None
+    block_listener = asyncio.create_task(listen_for_block_changes()) if redis_client is not None else None
 
     if not db_reachable:
         logger.warning("Backend started without a healthy MongoDB connection.")
@@ -1756,11 +2080,15 @@ async def lifespan(app: FastAPI):
 
     if APP_ENV == "production":
         if not db_reachable:
+            if block_listener is not None:
+                block_listener.cancel()
             if redis_client is not None:
                 await redis_client.aclose()
             client.close()
             raise RuntimeError("MongoDB must be reachable before Rubaru starts in production.")
         if REQUIRE_REDIS_IN_PRODUCTION and REDIS_URL and not redis_reachable:
+            if block_listener is not None:
+                block_listener.cancel()
             if redis_client is not None:
                 await redis_client.aclose()
             client.close()
@@ -1790,13 +2118,22 @@ async def lifespan(app: FastAPI):
         await db.messages.create_index([("sender_id", 1), ("receiver_id", 1)])
         await db.login_attempts.create_index("identifier")
         await db.login_attempts.create_index("last_attempt", expireAfterSeconds=24 * 60 * 60)
+        await db.refresh_tokens.create_index("jti", unique=True)
+        await db.refresh_tokens.create_index("user_id")
+        await db.refresh_tokens.create_index("expires_at", expireAfterSeconds=0)
 
         # Seed admin
         await seed_admin()
     
     logger.info("Rubaru backend started")
     yield
-    
+
+    if block_listener is not None:
+        block_listener.cancel()
+        try:
+            await block_listener
+        except asyncio.CancelledError:
+            pass
     if redis_client is not None:
         await redis_client.aclose()
     client.close()
@@ -1900,8 +2237,15 @@ async def send_otp(payload: OTPRequest, request: Request):
     if not RESEND_API_KEY:
         raise HTTPException(status_code=503, detail="Email verification is not configured.")
 
+    client_ip = get_request_ip(request)
+    await enforce_rate_limit(
+        f"otp-ip:{client_ip}",
+        limit_name="auth_send_otp_ip",
+        override_message="Too many verification emails from this network. Try again later.",
+    )
+
     now = utcnow()
-    rate_limit_identifier = f"{get_request_ip(request)}:{email}"
+    rate_limit_identifier = f"{client_ip}:{email}"
     recent_requests = await db.otp_rate_limits.count_documents(
         {
             "identifier": rate_limit_identifier,
@@ -1965,18 +2309,35 @@ async def send_otp(payload: OTPRequest, request: Request):
 async def verify_otp(request: OTPVerify):
     """Verify OTP code"""
     email = request.email.lower()
-    
-    otp_doc = await db.otp_tokens.find_one({"email": email, "otp": request.otp})
+
+    otp_doc = await db.otp_tokens.find_one({"email": email})
     if not otp_doc:
         raise HTTPException(status_code=400, detail="Invalid OTP code")
-    
+
     expires_at = otp_doc["expires_at"]
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
-    
+
     if expires_at < utcnow():
+        await db.otp_tokens.delete_one({"_id": otp_doc["_id"]})
         raise HTTPException(status_code=400, detail="OTP has expired")
-    
+
+    if not hmac.compare_digest(str(otp_doc.get("otp", "")), request.otp):
+        # Count the failure on the code itself; after OTP_MAX_VERIFY_ATTEMPTS
+        # wrong guesses the code is destroyed and a new one must be requested.
+        updated = await db.otp_tokens.find_one_and_update(
+            {"_id": otp_doc["_id"]},
+            {"$inc": {"failed_attempts": 1}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if updated is None or updated.get("failed_attempts", 0) >= OTP_MAX_VERIFY_ATTEMPTS:
+            await db.otp_tokens.delete_one({"_id": otp_doc["_id"]})
+            raise HTTPException(
+                status_code=429,
+                detail="Too many incorrect codes. Request a new verification code.",
+            )
+        raise HTTPException(status_code=400, detail="Invalid OTP code")
+
     # Mark OTP as used
     await db.otp_tokens.delete_one({"_id": otp_doc["_id"]})
     await db.email_verifications.update_one(
@@ -2041,12 +2402,8 @@ async def register(data: UserRegister, response: Response):
     
     await db.users.insert_one(user_doc)
     await db.email_verifications.delete_one({"email": email})
-    
-    # Create tokens
-    access_token = create_access_token(user_id, email)
-    refresh_token = create_refresh_token(user_id)
 
-    set_auth_cookies(response, access_token, refresh_token)
+    access_token = await issue_session_tokens(response, user_id, email)
     
     user_doc.pop("password_hash")
     user_doc.pop("_id", None)
@@ -2062,10 +2419,20 @@ async def login(data: UserLogin, request: Request, response: Response):
     """Login with email and password"""
     email = data.email.lower()
     
-    # Brute force check
+    # Brute force checks: a lockout per (IP, account), plus caps on failures
+    # per IP across accounts and per account across IPs, so neither spraying
+    # one password over many accounts nor rotating IPs escapes the limits.
     ip = get_request_ip(request)
     identifier = f"{ip}:{email}"
-    
+    too_many = "Too many failed attempts. Try again in 15 minutes."
+    ip_fail_key = f"login-fail-ip:{ip}"
+    account_fail_key = f"login-fail-account:{email}"
+    if (
+        await peek_rate_limit(ip_fail_key, "auth_login_fail_ip")
+        or await peek_rate_limit(account_fail_key, "auth_login_fail_account")
+    ):
+        raise HTTPException(status_code=429, detail=too_many)
+
     attempts_doc = await db.login_attempts.find_one({"identifier": identifier})
     if attempts_doc:
         if attempts_doc.get("locked_until"):
@@ -2073,13 +2440,12 @@ async def login(data: UserLogin, request: Request, response: Response):
             if locked_until.tzinfo is None:
                 locked_until = locked_until.replace(tzinfo=timezone.utc)
             if locked_until > utcnow():
-                raise HTTPException(
-                    status_code=429,
-                    detail="Too many failed attempts. Try again in 15 minutes."
-                )
-    
+                raise HTTPException(status_code=429, detail=too_many)
+
     user = await db.users.find_one({"email": email})
     if not user or not verify_password(data.password, user.get("password_hash", "")):
+        await count_rate_limit_hit(ip_fail_key, "auth_login_fail_ip")
+        await count_rate_limit_hit(account_fail_key, "auth_login_fail_account")
         # Increment failed attempts
         await db.login_attempts.update_one(
             {"identifier": identifier},
@@ -2093,10 +2459,10 @@ async def login(data: UserLogin, request: Request, response: Response):
         
         # Check if should lock
         updated = await db.login_attempts.find_one({"identifier": identifier})
-        if updated and updated.get("attempts", 0) >= 5:
+        if updated and updated.get("attempts", 0) >= LOGIN_LOCKOUT_FAILURES:
             await db.login_attempts.update_one(
                 {"identifier": identifier},
-                {"$set": {"locked_until": utcnow() + timedelta(minutes=15)}}
+                {"$set": {"locked_until": utcnow() + timedelta(minutes=LOGIN_LOCKOUT_MINUTES)}}
             )
         
         raise HTTPException(status_code=401, detail="Invalid email or password")
@@ -2104,12 +2470,8 @@ async def login(data: UserLogin, request: Request, response: Response):
     # Clear failed attempts on success
     await db.login_attempts.delete_one({"identifier": identifier})
     
-    user_id = user["user_id"]
-    access_token = create_access_token(user_id, email)
-    refresh_token = create_refresh_token(user_id)
+    access_token = await issue_session_tokens(response, user["user_id"], email)
 
-    set_auth_cookies(response, access_token, refresh_token)
-    
     user.pop("password_hash", None)
     user.pop("_id", None)
     
@@ -2125,9 +2487,57 @@ async def get_me(request: Request):
     user = await get_current_user(request)
     return user
 
+@app.post("/api/auth/refresh")
+async def refresh_session(request: Request, response: Response):
+    """Rotate the refresh-token cookie and return a fresh access token.
+
+    Each refresh token is single-use: presenting it marks it revoked and issues
+    a new one. Presenting an already-revoked token means it was copied, so
+    every refresh token of that user is revoked (reuse detection).
+    """
+    await enforce_rate_limit(
+        f"refresh:{get_request_ip(request)}",
+        limit_name="auth_refresh",
+        override_message="Too many session refreshes. Please slow down.",
+    )
+    token = request.cookies.get("refresh_token")
+    if not token:
+        raise HTTPException(status_code=401, detail="No session to refresh.")
+
+    payload = decode_refresh_token_value(token)
+    user_id, jti = payload["sub"], payload["jti"]
+    claimed = await db.refresh_tokens.find_one_and_update(
+        {"jti": jti, "user_id": user_id, "revoked": False},
+        {"$set": {"revoked": True, "rotated_at": utcnow()}},
+    )
+    if claimed is None:
+        if await db.refresh_tokens.find_one({"jti": jti, "user_id": user_id}, {"_id": 1}):
+            await db.refresh_tokens.update_many({"user_id": user_id}, {"$set": {"revoked": True}})
+            logger.warning("Refresh token reuse detected; all sessions revoked for %s", user_id)
+        clear_auth_cookies(response)
+        raise HTTPException(status_code=401, detail="Session is no longer valid. Please sign in again.")
+
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+
+    access_token = await issue_session_tokens(response, user_id, user.get("email", ""))
+    return {"status": "success", "user": user, "access_token": access_token}
+
+
 @app.post("/api/auth/logout")
-async def logout(response: Response):
-    """Logout user"""
+async def logout(request: Request, response: Response):
+    """Logout user and revoke the presented refresh token."""
+    token = request.cookies.get("refresh_token")
+    if token:
+        try:
+            payload = decode_refresh_token_value(token)
+            await db.refresh_tokens.update_one(
+                {"jti": payload["jti"], "user_id": payload["sub"]},
+                {"$set": {"revoked": True}},
+            )
+        except HTTPException:
+            pass
     clear_auth_cookies(response)
     return {"status": "success", "message": "Logged out"}
 
@@ -2200,12 +2610,8 @@ async def google_callback(request: Request, response: Response):
     else:
         user_id = user["user_id"]
     
-    # Create tokens
-    access_token = create_access_token(user["user_id"], email)
-    refresh_token = create_refresh_token(user["user_id"])
+    access_token = await issue_session_tokens(response, user["user_id"], email)
 
-    set_auth_cookies(response, access_token, refresh_token)
-    
     user.pop("password_hash", None)
     user.pop("_id", None)
     
@@ -2436,6 +2842,17 @@ async def get_blocked_users(request: Request):
     return {"blocked_users": blocked_users}
 
 
+async def apply_block_side_effects(user_id: str, target_user_id: str) -> None:
+    """Make a new block effective at once: refresh every instance's block
+    cache, take both users out of the matching queues and drop any pending
+    match between them."""
+    await publish_block_change(user_id, target_user_id, True)
+    await remove_user_from_queues(user_id)
+    await remove_user_from_queues(target_user_id)
+    await discard_pending_match(user_id)
+    await discard_pending_match(target_user_id)
+
+
 @app.post("/api/safety/block")
 async def block_user(data: BlockUserRequest, request: Request):
     user = await get_current_user(request)
@@ -2465,12 +2882,7 @@ async def block_user(data: BlockUserRequest, request: Request):
     except DuplicateKeyError:
         return {"status": "success", "message": "User already blocked"}
 
-    set_block_pair_cache(user["user_id"], data.target_user_id, True)
-    await remove_user_from_queues(user["user_id"])
-    await remove_user_from_queues(data.target_user_id)
-    await discard_pending_match(user["user_id"])
-    await discard_pending_match(data.target_user_id)
-
+    await apply_block_side_effects(user["user_id"], data.target_user_id)
     return {"status": "success", "message": "User blocked"}
 
 
@@ -2478,7 +2890,7 @@ async def block_user(data: BlockUserRequest, request: Request):
 async def unblock_user(target_user_id: str, request: Request):
     user = await get_current_user(request)
     await db.blocks.delete_one({"user_id": user["user_id"], "blocked_user_id": target_user_id})
-    block_pair_cache.pop(block_pair_cache_key(user["user_id"], target_user_id), None)
+    await publish_block_change(user["user_id"], target_user_id, None)
     return {"status": "success", "message": "User unblocked"}
 
 
@@ -2523,7 +2935,7 @@ async def report_user(data: ReportUserRequest, request: Request):
             )
         except DuplicateKeyError:
             pass
-        set_block_pair_cache(user["user_id"], data.reported_user_id, True)
+        await apply_block_side_effects(user["user_id"], data.reported_user_id)
 
     return {"status": "success", "message": "Report submitted"}
 
@@ -2614,6 +3026,17 @@ async def find_match_endpoint(data: ConnectRequest, request: Request):
     current_match = await get_pending_match(user_id)
     if not current_match:
         current_match = await find_match(user_id, data.mode, college, wifi)
+        if current_match:
+            # Wake the waiting partner at once instead of at its next poll.
+            # Polling stays as the fallback if this event is lost.
+            try:
+                await sio.emit(
+                    "match_found",
+                    {"call_id": current_match["call_id"]},
+                    room=user_room(current_match["matched_user_id"]),
+                )
+            except Exception as exc:
+                logger.warning("match_found push failed: %s", exc)
 
     if not current_match:
         return {"status": "waiting", "message": "Looking for a match..."}
@@ -2785,64 +3208,82 @@ Give 3 short, fun conversation starters."""
 
 # ============ STUDY BUDDY ENDPOINTS ============
 
+class StudySessionCreate(APIModel):
+    topic: str = Field(default="General Study", min_length=1, max_length=120)
+    problem: str = Field(default="", max_length=4000)
+
+
+class StudySolutionCreate(APIModel):
+    content: str = Field(min_length=1, max_length=4000)
+
+
+async def get_study_session_or_404(session_id: str) -> Dict[str, Any]:
+    session = await db.study_sessions.find_one({"session_id": session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
+
+
 @app.post("/api/study/create-session")
-async def create_study_session(request: Request):
+async def create_study_session(data: StudySessionCreate, request: Request):
     """Create a collaborative study session"""
     user = await get_current_user(request)
-    body = await request.json()
-    
+    await enforce_text_policy(user["user_id"], data.topic, field_name="Topic")
+    await enforce_text_policy(user["user_id"], data.problem, field_name="Problem")
+
     session_id = f"study_{uuid.uuid4().hex[:12]}"
     session_doc = {
         "session_id": session_id,
         "created_by": user["user_id"],
         "participants": [user["user_id"]],
-        "topic": body.get("topic", "General Study"),
-        "problem": body.get("problem", ""),
+        "topic": data.topic.strip() or "General Study",
+        "problem": data.problem.strip(),
         "solutions": [],
         "chat_messages": [],
         "status": "active",
         "created_at": utcnow()
     }
-    
-    await db.study_sessions.insert_one(session_doc)
-    
+
+    await db.study_sessions.insert_one(dict(session_doc))
+
     return {"status": "success", "session": session_doc}
 
 @app.post("/api/study/{session_id}/join")
 async def join_study_session(session_id: str, request: Request):
     """Join an existing study session"""
     user = await get_current_user(request)
-    
-    session = await db.study_sessions.find_one({"session_id": session_id})
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    
+    session = await get_study_session_or_404(session_id)
+
     if user["user_id"] not in session["participants"]:
+        await enforce_not_blocked(user["user_id"], session["created_by"])
         await db.study_sessions.update_one(
             {"session_id": session_id},
-            {"$push": {"participants": user["user_id"]}}
+            {"$addToSet": {"participants": user["user_id"]}}
         )
-    
-    session = await db.study_sessions.find_one({"session_id": session_id}, {"_id": 0})
+
+    session = await get_study_session_or_404(session_id)
     return {"status": "success", "session": session}
 
 @app.post("/api/study/{session_id}/solution")
-async def submit_solution(session_id: str, request: Request):
-    """Submit a solution to the study problem"""
+async def submit_solution(session_id: str, data: StudySolutionCreate, request: Request):
+    """Submit a solution to the study problem (participants only)."""
     user = await get_current_user(request)
-    body = await request.json()
-    
+    session = await get_study_session_or_404(session_id)
+    if user["user_id"] not in session.get("participants", []):
+        raise HTTPException(status_code=403, detail="Join this study session before submitting a solution.")
+    await enforce_text_policy(user["user_id"], data.content, field_name="Solution")
+
     solution = {
         "user_id": user["user_id"],
-        "content": body.get("content", ""),
+        "content": data.content.strip(),
         "created_at": utcnow().isoformat()
     }
-    
+
     await db.study_sessions.update_one(
         {"session_id": session_id},
         {"$push": {"solutions": solution}}
     )
-    
+
     return {"status": "success", "solution": solution}
 
 # ============ WEBSOCKET SIGNALING ============
@@ -2950,6 +3391,12 @@ async def call_ready(sid, data):
     if target_id not in ready_peers:
         return
 
+    # Both peers are released now: this is when the call starts, and end_call
+    # derives the duration from it on the server.
+    await db.call_history.update_one(
+        {"call_id": call_id, "started_at": {"$exists": False}},
+        {"$set": {"started_at": utcnow()}},
+    )
     await sio.emit("call_ready", {
         "from_id": target_id,
         "call_id": call_id,
@@ -2995,6 +3442,13 @@ async def friend_call_invite(sid, data):
         return
 
     call_id = data.get("call_id") or f"call_{uuid.uuid4().hex[:12]}"
+    if not isinstance(call_id, str) or len(call_id) > 64:
+        await sio.emit("error", {"detail": "Invalid call id."}, to=sid)
+        return
+    existing_call = await db.call_history.find_one({"call_id": call_id}, {"_id": 0, "participants": 1})
+    if existing_call and set(existing_call.get("participants", [])) != {user_id, target_id}:
+        await sio.emit("error", {"detail": "Invalid call id."}, to=sid)
+        return
     await db.call_history.update_one(
         {"call_id": call_id},
         {
@@ -3054,10 +3508,14 @@ async def friend_call_accept(sid, data):
         await sio.emit("error", {"detail": "User not found."}, to=sid)
         return
 
+    participants = await get_call_participants(call_id)
+    if user_id not in participants or target_id not in participants:
+        await sio.emit("error", {"detail": "Call session is no longer valid."}, to=sid)
+        return
+
     await db.call_history.update_one(
         {"call_id": call_id},
         {"$set": {"status": "matched", "updated_at": utcnow()}},
-        upsert=True,
     )
 
     await sio.emit(
@@ -3082,9 +3540,12 @@ async def friend_call_decline(sid, data):
     call_id = data.get("call_id")
     if not target_id or not call_id:
         return
+    participants = await get_call_participants(call_id)
+    if user_id not in participants or target_id not in participants:
+        return
 
     await db.call_history.update_one(
-        {"call_id": call_id},
+        {"call_id": call_id, "ended_at": {"$exists": False}},
         {"$set": {"status": "declined", "ended_at": utcnow()}},
     )
     await clear_call_ready_state(call_id)
@@ -3108,7 +3569,7 @@ async def offer(sid, data):
     target_id = data.get("target_id")
     if not target_id:
         return
-    if await are_users_blocked_cached(user_id, target_id):
+    if not await relay_allowed(user_id, target_id, data.get("call_id")):
         await sio.emit("error", {"detail": "You cannot call this user."}, to=sid)
         return
 
@@ -3131,7 +3592,7 @@ async def answer(sid, data):
     target_id = data.get("target_id")
     if not target_id:
         return
-    if await are_users_blocked_cached(user_id, target_id):
+    if not await relay_allowed(user_id, target_id, data.get("call_id")):
         await sio.emit("error", {"detail": "You cannot answer this user."}, to=sid)
         return
 
@@ -3154,7 +3615,7 @@ async def ice_candidate(sid, data):
     target_id = data.get("target_id")
     if not target_id:
         return
-    if await are_users_blocked_cached(user_id, target_id):
+    if not await relay_allowed(user_id, target_id, data.get("call_id")):
         return
 
     await sio.emit("ice_candidate", {
@@ -3176,7 +3637,7 @@ async def screen_share(sid, data):
     target_id = data.get("target_id")
     if not target_id:
         return
-    if await are_users_blocked_cached(user_id, target_id):
+    if not await relay_allowed(user_id, target_id, data.get("call_id")):
         return
 
     await sio.emit("screen_share", {
@@ -3187,31 +3648,40 @@ async def screen_share(sid, data):
 
 @sio.event
 async def end_call(sid, data):
-    """End call signal"""
+    """End a call: only a participant may end it, the duration is computed on
+    the server from `started_at`, and repeated end_call events are harmless."""
     user_id = await get_socket_user_id(sid)
     if not user_id:
         await sio.emit("error", {"detail": "Socket is not registered."}, to=sid)
         return
 
-    target_id = data.get("target_id")
     call_id = data.get("call_id")
-    
-    if call_id:
+    call = await db.call_history.find_one({"call_id": call_id}, {"_id": 0}) if isinstance(call_id, str) else None
+    participants = call.get("participants", []) if call else []
+    if user_id not in participants:
+        await sio.emit("error", {"detail": "Call session is no longer valid."}, to=sid)
+        return
+
+    if not call.get("ended_at"):
+        now = utcnow()
+        duration = 0
+        started_at = call.get("started_at")
+        if started_at is not None:
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            duration = max(0, int((now - started_at).total_seconds()))
         await db.call_history.update_one(
-            {"call_id": call_id},
-            {"$set": {
-                "status": "ended",
-                "ended_at": utcnow(),
-                "duration": data.get("duration", 0)
-            }}
+            {"call_id": call_id, "ended_at": {"$exists": False}},
+            {"$set": {"status": "ended", "ended_at": now, "duration": duration, "ended_by": user_id}},
         )
-        await clear_call_ready_state(call_id)
-    
-    if target_id:
+    await clear_call_ready_state(call_id)
+
+    peer_id = next((participant for participant in participants if participant != user_id), None)
+    if peer_id:
         await sio.emit("call_ended", {
             "from_id": user_id,
             "call_id": call_id
-        }, room=user_room(target_id))
+        }, room=user_room(peer_id))
 
 @sio.event
 async def chat_message(sid, data):
@@ -3227,8 +3697,11 @@ async def chat_message(sid, data):
     message = (data.get("message") or "").strip()
     if not target_id or not message:
         return
-    if await are_users_blocked_cached(user_id, target_id):
-        await sio.emit("error", {"detail": "This chat is unavailable due to a block."}, to=sid)
+    if len(message) > 2000:
+        await sio.emit("error", {"detail": "Message is too long."}, to=sid)
+        return
+    if not await relay_allowed(user_id, target_id, data.get("call_id")):
+        await sio.emit("error", {"detail": "This chat is unavailable."}, to=sid)
         return
 
     moderation_issue = content_is_disallowed(message, field_name="Message")
@@ -3242,6 +3715,7 @@ async def chat_message(sid, data):
             "message_id": f"msg_{uuid.uuid4().hex[:12]}",
             "sender_id": user_id,
             "receiver_id": target_id,
+            "call_id": data.get("call_id"),
             "content": message,
             "created_at": utcnow(),
         }
@@ -3307,7 +3781,10 @@ async def turn_check(request: Request):
 
 
 @app.get("/api/rtc-config")
-async def get_rtc_config():
+async def get_rtc_config(request: Request):
+    # The ICE configuration includes TURN credentials, so only signed-in users
+    # may read it (otherwise anyone could use the relay at our expense).
+    await get_current_user(request)
     ice_configuration = await resolve_ice_configuration()
     return {
         "ice_servers": ice_configuration["ice_servers"],

@@ -35,7 +35,6 @@ import struct
 import subprocess
 import sys
 import time
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -594,7 +593,10 @@ def build_email_corpus():
     for domain in ("gmail.com", "yahoo.com", "yahoo.co.in", "outlook.com", "hotmail.com",
                    "rediffmail.com", "icloud.com", "protonmail.com", "company.in", "poshithcompany.in"):
         corpus.append((f"someone@{domain}", False, False, "public_or_corporate"))
-    for domain in ("iiitl.ac.in.evil.com", "ac.in.example.org", "iitb-ac.in", "iiitl.ac.inn", "iitb.ac.in.co"):
+    for domain in ("student.nitt.edu", "mail.thapar.edu", "cs.lpu.in", "students.amity.edu", "alumni.pes.edu"):
+        corpus.append((f"student@{domain}", True, True, "subdomain_of_whitelisted"))
+    for domain in ("iiitl.ac.in.evil.com", "ac.in.example.org", "iitb-ac.in", "iiitl.ac.inn", "iitb.ac.in.co",
+                   "evilnitt.edu", "nitt.edu.example.com", "xlpu.in"):
         corpus.append((f"spoof@{domain}", False, False, "lookalike_spoof"))
     for domain in ("test.edu.in", "college.ac.in", "cse.test.edu.in", "x.college.ac.in"):
         corpus.append((f"demo@{domain}", True, False, "dev_only_test_domain"))
@@ -607,7 +609,8 @@ def benchmark_domain_filter(repeats, loops):
     out = {
         "methodology": {
             "corpus": "Every non-generic domain in INDIAN_COLLEGE_DOMAINS, 30 suffix-only college domains, "
-                      "10 public/corporate providers, 5 look-alike spoofs, 4 dev-only test domains.",
+                      "5 sub-domains of whitelisted non-.ac.in domains, 10 public/corporate providers, "
+                      "8 look-alike spoofs, 4 dev-only test domains.",
             "timing": f"Whole corpus evaluated {loops}x per repeat, {repeats} repeats; per-call ns = repeat "
                       "time / calls; p50/p95 over repeats.",
         },

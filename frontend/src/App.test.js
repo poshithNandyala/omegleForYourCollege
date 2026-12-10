@@ -2,18 +2,25 @@ import fs from 'fs';
 import path from 'path';
 import { render, screen, waitFor } from '@testing-library/react';
 import axios from 'axios';
-import App, { isGoogleOAuthEnabled } from './App';
+import App, { isGoogleOAuthEnabled, readTokenExpiryMs } from './App';
 
 // axios 1.x ships ESM that Jest 27 (react-scripts 5) cannot parse, and these
 // smoke tests must never touch a real backend, so replace it with a stub.
+// The stub is callable (the refresh interceptor retries via axios(config)).
 jest.mock('axios', () => {
-  const mockAxios = {
-    defaults: { headers: { common: {} } },
-    get: jest.fn(),
-    post: jest.fn(),
-  };
-  return { __esModule: true, default: mockAxios, ...mockAxios };
+  const mockAxios = jest.fn();
+  mockAxios.defaults = { headers: { common: {} } };
+  mockAxios.get = jest.fn();
+  mockAxios.post = jest.fn();
+  mockAxios.interceptors = { response: { use: jest.fn() } };
+  return { __esModule: true, default: mockAxios };
 });
+
+// App.js registers its 401 -> refresh -> retry interceptor once at import.
+const refreshOn401 = axios.interceptors.response.use.mock.calls[0][1];
+
+const fakeJwt = (payload) => `h.${btoa(JSON.stringify(payload)).replace(/=+$/, '')}.s`;
+const unauthorized = (url) => ({ config: { url, headers: {} }, response: { status: 401 } });
 
 const renderAt = (route) => {
   window.history.pushState({}, '', route);
@@ -120,5 +127,59 @@ describe('Google OAuth gate', () => {
     // A rejected session falls back to the login page.
     await waitFor(() => expect(window.location.pathname).toBe('/login'));
     consoleError.mockRestore();
+  });
+});
+
+
+describe('session refresh', () => {
+  test('readTokenExpiryMs decodes the JWT exp claim and tolerates garbage', () => {
+    expect(readTokenExpiryMs(fakeJwt({ exp: 1700000000 }))).toBe(1700000000 * 1000);
+    expect(readTokenExpiryMs('not-a-jwt')).toBe(0);
+  });
+
+  test('a 401 refreshes once, stores the new token and retries the request', async () => {
+    axios.post.mockResolvedValueOnce({ data: { access_token: 'fresh-token' } });
+    axios.mockResolvedValueOnce({ data: { ok: true } });
+
+    const result = await refreshOn401(unauthorized('/api/friends'));
+
+    expect(axios.post).toHaveBeenCalledWith('/api/auth/refresh', null, { skipAuthRefresh: true });
+    expect(localStorage.getItem('access_token')).toBe('fresh-token');
+    expect(axios.defaults.headers.common.Authorization).toBe('Bearer fresh-token');
+    expect(axios).toHaveBeenCalledWith(expect.objectContaining({
+      url: '/api/friends',
+      retriedAfterRefresh: true,
+      headers: { Authorization: 'Bearer fresh-token' },
+    }));
+    expect(result).toEqual({ data: { ok: true } });
+  });
+
+  test('concurrent 401s share a single refresh request', async () => {
+    let resolveRefresh;
+    axios.post.mockReturnValueOnce(new Promise((resolve) => { resolveRefresh = resolve; }));
+    axios.mockResolvedValue({ data: {} });
+
+    const first = refreshOn401(unauthorized('/api/friends'));
+    const second = refreshOn401(unauthorized('/api/calls/history'));
+    resolveRefresh({ data: { access_token: 'shared' } });
+    await Promise.all([first, second]);
+
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(axios).toHaveBeenCalledTimes(2);
+  });
+
+  test('auth endpoints and already-retried requests are never refreshed', async () => {
+    const loginFailure = unauthorized('/api/auth/login');
+    await expect(refreshOn401(loginFailure)).rejects.toBe(loginFailure);
+    const retried = { config: { url: '/api/friends', retriedAfterRefresh: true }, response: { status: 401 } };
+    await expect(refreshOn401(retried)).rejects.toBe(retried);
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  test('when the refresh fails the original 401 is returned to the caller', async () => {
+    const other = unauthorized('/api/users/profile');
+    axios.post.mockRejectedValueOnce({ response: { status: 401 } });
+    await expect(refreshOn401(other)).rejects.toBe(other);
+    expect(axios).not.toHaveBeenCalled();
   });
 });

@@ -63,6 +63,7 @@ def reset_in_memory_state(server) -> None:
         server.active_users,
         server.sid_user_map,
         server.active_calls,
+        server.call_participants_cache,
     ):
         store.clear()
 

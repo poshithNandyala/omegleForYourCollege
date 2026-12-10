@@ -26,6 +26,7 @@ const resolveDefaultApiUrl = () => {
 const API_URL = trimTrailingSlash(process.env.REACT_APP_BACKEND_URL || resolveDefaultApiUrl());
 const MATCH_POLL_INTERVAL_MS = 650;
 const MATCH_WAIT_TIMEOUT_MS = 60000;
+const MATCH_FOUND_EVENT = 'rubaru:match_found';
 const SOCKET_URL = API_URL.replace('https://', 'wss://').replace('http://', 'ws://');
 const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -328,6 +329,87 @@ const setAuthHeader = (token) => {
   }
 };
 
+const storeAccessToken = (token) => {
+  if (token) {
+    localStorage.setItem('access_token', token);
+  } else {
+    localStorage.removeItem('access_token');
+  }
+  setAuthHeader(token);
+};
+
+// Access tokens are short-lived; the HttpOnly refresh cookie renews them.
+// Concurrent callers share one in-flight refresh so the rotating refresh
+// token is presented only once.
+const ACCESS_TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
+const AUTH_ROUTES_WITHOUT_REFRESH = /\/api\/auth\/(login|register|refresh|logout|send-otp|verify-otp|google)/;
+let refreshInFlight = null;
+
+export const readTokenExpiryMs = (token) => {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(payload)).exp * 1000;
+  } catch (error) {
+    return 0;
+  }
+};
+
+export const refreshAccessToken = () => {
+  if (!refreshInFlight) {
+    refreshInFlight = axios
+      .post('/api/auth/refresh', null, { skipAuthRefresh: true })
+      .then(({ data }) => {
+        storeAccessToken(data.access_token);
+        return data.access_token;
+      })
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
+};
+
+// Token for the Socket.IO register_user handshake, renewed first if it is
+// about to expire (a socket cannot retry a request the way axios can).
+const getFreshAccessToken = async () => {
+  const token = localStorage.getItem('access_token');
+  if (token && readTokenExpiryMs(token) - Date.now() > ACCESS_TOKEN_REFRESH_MARGIN_MS) {
+    return token;
+  }
+  try {
+    return await refreshAccessToken();
+  } catch (error) {
+    return token;
+  }
+};
+
+axios.interceptors.response.use(undefined, async (error) => {
+  const original = error?.config;
+  if (
+    error?.response?.status !== 401
+    || !original
+    || original.skipAuthRefresh
+    || original.retriedAfterRefresh
+    || AUTH_ROUTES_WITHOUT_REFRESH.test(original.url || '')
+  ) {
+    throw error;
+  }
+
+  let token;
+  try {
+    token = await refreshAccessToken();
+  } catch (refreshError) {
+    throw error;
+  }
+  original.retriedAfterRefresh = true;
+  if (original.headers && typeof original.headers.set === 'function') {
+    original.headers.set('Authorization', `Bearer ${token}`);
+  } else {
+    original.headers = { ...(original.headers || {}), Authorization: `Bearer ${token}` };
+  }
+  return axios(original);
+});
+
 // Auth Context
 const AuthContext = createContext(null);
 
@@ -352,8 +434,7 @@ const AuthProvider = ({ children }) => {
       setUser(data);
     } catch (error) {
       setUser(null);
-      setAuthHeader(null);
-      localStorage.removeItem('access_token');
+      storeAccessToken(null);
     } finally {
       setLoading(false);
     }
@@ -366,8 +447,7 @@ const AuthProvider = ({ children }) => {
   const login = (userData, token) => {
     setUser(userData);
     if (token) {
-      localStorage.setItem('access_token', token);
-      setAuthHeader(token);
+      storeAccessToken(token);
     }
   };
 
@@ -376,8 +456,7 @@ const AuthProvider = ({ children }) => {
       await axios.post('/api/auth/logout');
     } catch (e) { }
     setUser(null);
-    setAuthHeader(null);
-    localStorage.removeItem('access_token');
+    storeAccessToken(null);
   };
 
   return (
@@ -1143,8 +1222,8 @@ const Dashboard = () => {
     });
     appSocketRef.current = socket;
 
-    const registerSocketUser = () => {
-      const accessToken = localStorage.getItem('access_token');
+    const registerSocketUser = async () => {
+      const accessToken = await getFreshAccessToken();
       if (!accessToken) {
         setDashboardNotice('Your session expired. Please sign in again.');
         return;
@@ -1167,6 +1246,11 @@ const Dashboard = () => {
       if (data?.detail) {
         setDashboardNotice(data.detail);
       }
+    });
+    // The server pushes match_found to a waiting user as soon as someone
+    // pairs with them; ConnectTab then polls at once instead of waiting.
+    socket.on('match_found', (data) => {
+      window.dispatchEvent(new CustomEvent(MATCH_FOUND_EVENT, { detail: data }));
     });
     socket.on('friend_call_invite', (data) => {
       setIncomingFriendCall(data);
@@ -1201,7 +1285,7 @@ const Dashboard = () => {
     });
 
     if (socket.connected) {
-      registerSocketUser();
+      void registerSocketUser();
     }
 
     return () => {
@@ -1574,6 +1658,7 @@ const ConnectTab = () => {
   const [matchError, setMatchError] = useState('');
   const [skipNotice, setSkipNotice] = useState('');
   const pollTimeoutRef = useRef(null);
+  const pollNowRef = useRef(null);
   const isCancelledRef = useRef(false);
   const modeRef = useRef(null);
 
@@ -1586,7 +1671,14 @@ const ConnectTab = () => {
 
   useEffect(() => () => {
     isCancelledRef.current = true;
+    pollNowRef.current = null;
     clearPendingPoll();
+  }, []);
+
+  useEffect(() => {
+    const handleMatchFound = () => pollNowRef.current?.();
+    window.addEventListener(MATCH_FOUND_EVENT, handleMatchFound);
+    return () => window.removeEventListener(MATCH_FOUND_EVENT, handleMatchFound);
   }, []);
 
   const connectionModes = [
@@ -1643,6 +1735,7 @@ const ConnectTab = () => {
 
         if (data.status === 'matched') {
           clearPendingPoll();
+          pollNowRef.current = null;
           setSkipNotice('');
           setMatchedUser(data.matched_user);
           setCallId(data.call_id);
@@ -1653,6 +1746,9 @@ const ConnectTab = () => {
         }
 
         if (Date.now() - startedAt >= MATCH_WAIT_TIMEOUT_MS) {
+          // Leave the queue so nobody is paired with a user who stopped waiting.
+          pollNowRef.current = null;
+          axios.post('/api/match/cancel').catch(() => {});
           setMatching(false);
           setMode(null);
           modeRef.current = null;
@@ -1663,6 +1759,7 @@ const ConnectTab = () => {
 
         pollTimeoutRef.current = setTimeout(pollMatch, MATCH_POLL_INTERVAL_MS);
       } catch (err) {
+        pollNowRef.current = null;
         if (err.response?.status === 401) {
           console.error('Matching unauthorized, stopping polling.');
           clearPendingPoll();
@@ -1679,11 +1776,20 @@ const ConnectTab = () => {
       }
     };
 
+    // Poll at once when the server pushes match_found, but only between
+    // polls (a pending timer means no request is in flight).
+    pollNowRef.current = () => {
+      if (pollTimeoutRef.current && !isCancelledRef.current) {
+        clearPendingPoll();
+        void pollMatch();
+      }
+    };
     await pollMatch();
   };
 
   const cancelMatching = async () => {
     isCancelledRef.current = true;
+    pollNowRef.current = null;
     clearPendingPoll();
     try {
       await axios.post('/api/match/cancel');
@@ -2153,8 +2259,8 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
             socketRef.current.on('disconnect', handleDisconnect);
           });
 
-        const registerSocketUser = () => {
-          const accessToken = localStorage.getItem('access_token');
+        const registerSocketUser = async () => {
+          const accessToken = await getFreshAccessToken();
           if (!accessToken) {
             setCallError('Your session expired. Please log in again before starting a call.');
             debugLog('socket:register-missing-token');
@@ -2165,6 +2271,9 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
             userId: user.user_id,
             socketId: socketRef.current?.id,
           });
+          if (!socketRef.current) {
+            return;
+          }
           socketRef.current.emit('register_user', {
             user_id: user.user_id,
             access_token: accessToken,
@@ -2173,7 +2282,7 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
 
         socketRef.current.on('connect', () => {
           debugLog('socket:connect', { socketId: socketRef.current?.id });
-          registerSocketUser();
+          void registerSocketUser();
         });
         socketRef.current.on('disconnect', (reason) => {
           debugLog('socket:disconnect', { reason, socketId: socketRef.current?.id });
@@ -2218,7 +2327,7 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
         });
 
         if (socketRef.current.connected) {
-          registerSocketUser();
+          void registerSocketUser();
         }
 
         const [callSession] = await Promise.all([callSessionPromise, waitForSocketRegistration()]);
@@ -2977,6 +3086,7 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
       socketRef.current.emit('chat_message', {
         message: newMessage,
         target_id: matchedUser.user_id,
+        call_id: callId,
       });
     }
 

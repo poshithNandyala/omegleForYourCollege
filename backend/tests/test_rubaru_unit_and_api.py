@@ -87,7 +87,8 @@ def signup(api, email, password="Sup3rSecret!", name="Asha Verma"):
 
 EXPECTED_ROUTES = {
     ("POST", "/api/auth/send-otp"), ("POST", "/api/auth/verify-otp"), ("POST", "/api/auth/register"),
-    ("POST", "/api/auth/login"), ("GET", "/api/auth/me"), ("POST", "/api/auth/logout"),
+    ("POST", "/api/auth/login"), ("POST", "/api/auth/refresh"), ("GET", "/api/auth/me"),
+    ("POST", "/api/auth/logout"),
     ("GET", "/api/auth/google"), ("POST", "/api/auth/google/callback"),
     ("GET", "/api/users/profile"), ("PUT", "/api/users/profile"), ("GET", "/api/users/{user_id}"),
     ("POST", "/api/friends/add"), ("DELETE", "/api/friends/{friend_id}"), ("GET", "/api/friends"),
@@ -118,15 +119,15 @@ def test_api_identity_is_rubaru():
     assert fastapi_app().openapi()["info"]["title"] == "Rubaru API"
 
 
-def test_all_33_rest_routes_preserved():
+def test_all_34_rest_routes_present():
     routes = {
         (method, route.path)
         for route in fastapi_app().routes
         if route.path.startswith("/api/")
         for method in getattr(route, "methods", set())
     }
-    assert len(EXPECTED_ROUTES) == 33
-    assert EXPECTED_ROUTES <= routes
+    assert len(EXPECTED_ROUTES) == 34
+    assert EXPECTED_ROUTES == routes
 
 
 def test_all_13_socketio_events_preserved():
@@ -398,8 +399,10 @@ def test_access_and_refresh_token_claims():
     refresh = jwt.decode(server.create_refresh_token("user_1"), server.JWT_SECRET, algorithms=["HS256"])
     assert access["sub"] == "user_1" and access["type"] == "access" and access["email"] == "a@iiitl.ac.in"
     assert refresh["sub"] == "user_1" and refresh["type"] == "refresh" and "email" not in refresh
+    assert len(refresh["jti"]) == 32
     now = server.utcnow().timestamp()
-    assert abs(access["exp"] - (now + 7 * 86400)) < 60
+    assert server.ACCESS_TOKEN_TTL_MINUTES == 720
+    assert abs(access["exp"] - (now + 12 * 3600)) < 60
     assert abs(refresh["exp"] - (now + 30 * 86400)) < 60
 
 
@@ -975,13 +978,14 @@ def test_webrtc_signaling_relay_end_to_end(live_server):
             assert (await peer_b.next("screen_share")) == {"from_id": a_id, "call_id": call_id, "active": True}
 
             # In-call chat is moderated before relay.
-            await peer_a.sio.emit("chat_message", {"target_id": b_id, "message": "hi from Rubaru!"})
+            await peer_a.sio.emit("chat_message", {"target_id": b_id, "message": "hi from Rubaru!", "call_id": call_id})
             assert (await peer_b.next("chat_message")) == {"message": "hi from Rubaru!", "from_id": a_id}
-            await peer_a.sio.emit("chat_message", {"target_id": b_id, "message": "what the fuck"})
+            await peer_a.sio.emit("chat_message", {"target_id": b_id, "message": "what the fuck", "call_id": call_id})
             assert (await peer_a.next("error"))["detail"] == "Message contains language that is not allowed."
             assert await peer_b.nothing("chat_message")
 
-            # end_call notifies the peer and closes the call record.
+            # end_call notifies the peer and closes the call record; the
+            # client-supplied duration is ignored (the server measures it).
             await peer_a.sio.emit("end_call", {"target_id": b_id, "call_id": call_id, "duration": 42})
             assert (await peer_b.next("call_ended")) == {"from_id": a_id, "call_id": call_id}
 
@@ -997,8 +1001,414 @@ def test_webrtc_signaling_relay_end_to_end(live_server):
 
     run(scenario())
     call = run(server.db.call_history.find_one({"call_id": call_id}))
-    assert call["status"] == "ended" and call["duration"] == 42
+    assert call["status"] == "ended" and 0 <= call["duration"] <= 5
     message = run(server.db.messages.find_one({"sender_id": a_id}))
     assert message["content"] == "hi from Rubaru!" and message["receiver_id"] == b_id
     incident = run(server.db.moderation_incidents.find_one({"user_id": a_id}))
     assert incident["field_name"] == "chat_message"
+
+
+# --------------------------------------------------------------------------- #
+# 12. Hardening: auth sessions, OTP guessing, login spraying, sub-domains
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("email", ["s@student.nitt.edu", "s@mail.thapar.edu", "s@cs.lpu.in", "s@smail.iitm.ac.in"])
+def test_subdomains_of_whitelisted_domains_accepted(email):
+    assert server.is_valid_college_email(email)
+
+
+@pytest.mark.parametrize("email", ["s@evilnitt.edu", "s@nitt.edu.example.com", "s@thapar.edu.in.co", "s@xlpu.in"])
+def test_subdomain_rule_rejects_lookalikes(email):
+    assert not server.is_valid_college_email(email)
+
+
+def test_verify_otp_destroys_code_after_five_wrong_guesses(api, sent_emails):
+    api.post("/api/auth/send-otp", json={"email": "a@iiitl.ac.in"})
+    real = run(server.db.otp_tokens.find_one({"email": "a@iiitl.ac.in"}))["otp"]
+    wrong = "000000" if real != "000000" else "111111"
+    statuses = [
+        api.post("/api/auth/verify-otp", json={"email": "a@iiitl.ac.in", "otp": wrong}).status_code
+        for _ in range(server.OTP_MAX_VERIFY_ATTEMPTS)
+    ]
+    assert statuses == [400] * (server.OTP_MAX_VERIFY_ATTEMPTS - 1) + [429]
+    # The code is gone: even the right code no longer verifies.
+    assert run(server.db.otp_tokens.find_one({"email": "a@iiitl.ac.in"})) is None
+    assert api.post("/api/auth/verify-otp", json={"email": "a@iiitl.ac.in", "otp": real}).status_code == 400
+
+
+def test_send_otp_is_capped_per_ip_across_addresses(api, sent_emails, monkeypatch):
+    monkeypatch.setitem(server.RATE_LIMITS, "auth_send_otp_ip", (2, 3600))
+    assert api.post("/api/auth/send-otp", json={"email": "a@iiitl.ac.in"}).status_code == 200
+    assert api.post("/api/auth/send-otp", json={"email": "b@iiitl.ac.in"}).status_code == 200
+    assert api.post("/api/auth/send-otp", json={"email": "c@iiitl.ac.in"}).status_code == 429
+    assert len(sent_emails) == 2
+
+
+def test_failed_logins_capped_per_account_even_when_ip_rotates(api, monkeypatch):
+    monkeypatch.setattr(server, "TRUST_PROXY_HEADERS", True)
+    monkeypatch.setitem(server.RATE_LIMITS, "auth_login_fail_account", (6, 900))
+    insert_user("a@iiitl.ac.in", password="Sup3rSecret!")
+    for i in range(6):
+        response = api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "guess"},
+                            headers={"X-Forwarded-For": f"203.0.113.{i}"})
+        assert response.status_code == 401
+    blocked = api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "Sup3rSecret!"},
+                       headers={"X-Forwarded-For": "198.51.100.7"})
+    assert blocked.status_code == 429
+
+
+def test_failed_logins_capped_per_ip_across_accounts(api, monkeypatch):
+    monkeypatch.setitem(server.RATE_LIMITS, "auth_login_fail_ip", (3, 900))
+    for name in ("a", "b", "c"):
+        assert api.post("/api/auth/login", json={"email": f"{name}@iiitl.ac.in", "password": "x"}).status_code == 401
+    assert api.post("/api/auth/login", json={"email": "d@iiitl.ac.in", "password": "x"}).status_code == 429
+
+
+def cookie_value(response, name):
+    header = next(c for c in response.headers.get_list("set-cookie") if c.startswith(f"{name}="))
+    return header.split(";", 1)[0].split("=", 1)[1]
+
+
+def test_refresh_rotates_tokens_and_detects_reuse(api):
+    user, _ = insert_user("a@iiitl.ac.in", password="Sup3rSecret!")
+    login = api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "Sup3rSecret!"})
+    first_refresh = cookie_value(login, "refresh_token")
+    access_cookie = next(c for c in login.headers.get_list("set-cookie") if c.startswith("access_token="))
+    assert f"Max-Age={server.ACCESS_TOKEN_TTL_MINUTES * 60}" in access_cookie
+
+    refreshed = api.post("/api/auth/refresh")
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["user"]["user_id"] == user["user_id"]
+    second_refresh = cookie_value(refreshed, "refresh_token")
+    assert second_refresh != first_refresh
+    assert api.get("/api/auth/me", headers=bearer(refreshed.json()["access_token"])).status_code == 200
+
+    # Replaying the first (already rotated) refresh token revokes every session.
+    api.cookies.clear()
+    api.cookies.set("refresh_token", first_refresh)
+    assert api.post("/api/auth/refresh").status_code == 401
+    api.cookies.clear()
+    api.cookies.set("refresh_token", second_refresh)
+    assert api.post("/api/auth/refresh").status_code == 401
+    assert run(server.db.refresh_tokens.count_documents({"user_id": user["user_id"], "revoked": False})) == 0
+
+
+def test_refresh_requires_cookie_and_rejects_access_tokens(api):
+    user, token = insert_user("a@iiitl.ac.in")
+    assert api.post("/api/auth/refresh").status_code == 401
+    api.cookies.set("refresh_token", token)  # an access token is not a refresh token
+    assert api.post("/api/auth/refresh").status_code == 401
+    api.cookies.clear()
+    api.cookies.set("refresh_token", server.create_refresh_token(user["user_id"]))  # never issued
+    assert api.post("/api/auth/refresh").status_code == 401
+
+
+def test_logout_revokes_refresh_token(api):
+    insert_user("a@iiitl.ac.in", password="Sup3rSecret!")
+    login = api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "Sup3rSecret!"})
+    refresh = cookie_value(login, "refresh_token")
+    assert api.post("/api/auth/logout").status_code == 200
+    api.cookies.set("refresh_token", refresh)
+    assert api.post("/api/auth/refresh").status_code == 401
+
+
+def test_refresh_token_collection_has_ttl_index(api):
+    info = run(server.db.refresh_tokens.index_information())
+    assert info["expires_at_1"]["expireAfterSeconds"] == 0 and info["jti_1"]["unique"] is True
+
+
+def test_rtc_config_requires_sign_in(api):
+    assert api.get("/api/rtc-config").status_code == 401
+    _, token = insert_user("a@iiitl.ac.in")
+    body = api.get("/api/rtc-config", headers=bearer(token)).json()
+    assert body["ice_servers"] and "turn_enabled" in body
+
+
+# --------------------------------------------------------------------------- #
+# 13. Hardening: matchmaking scan, exclusive claim, waiting-user repair
+# --------------------------------------------------------------------------- #
+
+def put_waiting(user_id, queue, mode="cross_college", college="X"):
+    """Place a user in a queue the way find_match would (state + list entry)."""
+    run(server.set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=""))
+    run(server.enqueue_user(user_id, queue))
+
+
+def test_stale_head_entries_do_not_strand_the_next_arrival():
+    queue = server.queue_key_for("cross_college")
+    server.matching_queues[queue] = ["ghost1", "ghost2"]  # left without cancelling: no state
+    put_waiting("a1", queue, college="IIIT Lucknow")
+    match = find("b1", "cross_college", "IIT Bombay")
+    assert match is not None and match["matched_user_id"] == "a1"
+    assert queue not in server.matching_queues  # ghosts were discarded
+
+
+def test_blocked_candidate_is_skipped_and_kept_for_others():
+    queue = server.queue_key_for("cross_college")
+    put_waiting("a1", queue, college="IIIT Lucknow")
+    run(server.db.blocks.insert_one({"user_id": "a1", "blocked_user_id": "b1"}))
+    assert find("b1", "cross_college", "IIT Bombay") is None
+    assert server.matching_queues[queue] == ["a1", "b1"]  # a1 kept at the head
+    match = find("c1", "cross_college", "NIT Warangal")
+    assert match["matched_user_id"] == "a1"
+    assert server.matching_queues[queue] == ["b1"]
+
+
+def test_scan_is_bounded_by_match_scan_limit(monkeypatch):
+    monkeypatch.setattr(server, "MATCH_SCAN_LIMIT", 3)
+    queue = server.queue_key_for("cross_college")
+    for index in range(5):
+        put_waiting(f"same{index}", queue, college="IIT Bombay")
+    put_waiting("other", queue, college="IIIT Lucknow")
+    # Only three same-college entries are inspected; the requester waits and
+    # the skipped entries keep their order at the head of the queue.
+    assert find("b1", "cross_college", "IIT Bombay") is None
+    assert server.matching_queues[queue][:3] == ["same0", "same1", "same2"]
+
+
+def test_two_users_who_enqueued_together_are_paired_on_the_next_poll():
+    queue = server.queue_key_for("same_college", college="IIIT Lucknow")
+    # Simulates the race in which both users saw an empty queue and enqueued.
+    put_waiting("u1", queue, mode="same_college", college="IIIT Lucknow")
+    put_waiting("u2", queue, mode="same_college", college="IIIT Lucknow")
+    assert find("u1", "same_college", "IIIT Lucknow") is None  # nobody ahead of u1
+    match = find("u2", "same_college", "IIIT Lucknow")       # u2 claims u1 ahead of it
+    assert match["matched_user_id"] == "u1" and match["is_initiator"] is True
+    assert run(server.get_pending_match("u1"))["call_id"] == match["call_id"]
+    assert queue not in server.matching_queues
+    assert run(server.get_match_queue_state("u1")) is None and run(server.get_match_queue_state("u2")) is None
+
+
+def test_waiting_repair_respects_cross_college_and_blocks():
+    queue = server.queue_key_for("cross_college")
+    put_waiting("a1", queue, college="IIIT Lucknow")
+    put_waiting("a2", queue, college="IIIT Lucknow")
+    assert find("a2", "cross_college", "IIIT Lucknow") is None  # same college: never paired
+    put_waiting("b1", queue, college="IIT Bombay")
+    run(server.db.blocks.insert_one({"user_id": "b1", "blocked_user_id": "a1"}))
+    match = find("b1", "cross_college", "IIT Bombay")
+    assert match["matched_user_id"] == "a2"  # a1 is blocked, a2 is next ahead
+
+
+def test_user_being_claimed_waits_for_pending_match():
+    queue = server.queue_key_for("cross_college")
+    put_waiting("a1", queue, college="IIIT Lucknow")
+    assert run(server.claim_match_queue_state("a1"))["queue"] == queue
+    assert run(server.claim_match_queue_state("a1")) is None  # exclusive
+    # a1's own poll during pairing neither starts a new search nor re-enqueues.
+    assert find("a1", "cross_college", "IIIT Lucknow") is None
+    assert run(server.get_match_queue_state("a1")) == {"claimed": "1"}
+
+
+def test_waiting_user_whose_entry_vanished_is_requeued():
+    queue = server.queue_key_for("cross_college")
+    put_waiting("a1", queue, college="IIIT Lucknow")
+    server.matching_queues.pop(queue)  # entry lost, state still live
+    assert find("a1", "cross_college", "IIIT Lucknow") is None
+    assert server.matching_queues[queue] == ["a1"]
+
+
+def test_match_found_is_pushed_to_the_waiting_partner(api, monkeypatch):
+    emitted = []
+
+    async def fake_emit(event, data=None, **kwargs):
+        emitted.append((event, data, kwargs.get("room")))
+
+    monkeypatch.setattr(server.sio, "emit", fake_emit)
+    a, a_token = insert_user("a@iiitl.ac.in")
+    _, b_token = insert_user("b@iitb.ac.in")
+    api.post("/api/match/find", json={"mode": "cross_college"}, headers=bearer(a_token))
+    matched = api.post("/api/match/find", json={"mode": "cross_college"}, headers=bearer(b_token)).json()
+    assert emitted == [("match_found", {"call_id": matched["call_id"]}, server.user_room(a["user_id"]))]
+
+
+def test_redis_concurrent_arrivals_pair_everyone_exactly_once(redis_url):
+    """40 users arrive at once in cross-college mode (two per college). All
+    requests interleave on a real Redis. Afterwards nobody is in two calls, no
+    call pairs two students of the same college, and polling leaves no
+    compatible pair waiting (only students of one college can be left over,
+    since cross-college mode may never pair them with each other)."""
+    users = [(f"user{index:02d}", f"College {index // 2}") for index in range(40)]
+
+    async def scenario(redis):
+        results = await asyncio.gather(
+            *(server.find_match(user_id, "cross_college", college, "") for user_id, college in users)
+        )
+        calls, seen_by = {}, {}
+
+        def record(user_id, result):
+            calls.setdefault(result["call_id"], set()).update({user_id, result["matched_user_id"]})
+            seen_by.setdefault(user_id, set()).add(result["call_id"])
+
+        for (user_id, _), result in zip(users, results):
+            if result:
+                record(user_id, result)
+        for _ in range(5):  # polling rounds: like the client, a user stops once it has a match
+            for user_id, college in users:
+                if user_id in seen_by:
+                    continue
+                result = await server.get_pending_match(user_id)
+                result = result or await server.find_match(user_id, "cross_college", college, "")
+                if result:
+                    record(user_id, result)
+        # Every user learned of exactly the call it is in.
+        assert all(len(call_ids) == 1 for call_ids in seen_by.values())
+        return calls
+
+    calls = run_with_redis(redis_url, scenario)
+    college_of = dict(users)
+    seen = [user for pair in calls.values() for user in pair]
+    assert all(len(pair) == 2 for pair in calls.values())
+    assert len(seen) == len(set(seen))  # nobody paired twice
+    assert all(len({college_of[user] for user in pair}) == 2 for pair in calls.values())
+    left_over = set(college_of) - set(seen)
+    assert len({college_of[user] for user in left_over}) <= 1  # no compatible pair left waiting
+    assert len(seen) >= 38
+
+
+def test_redis_waiting_repair_and_claim(redis_url):
+    async def scenario(redis):
+        queue = "rubaru:queue:college:iiit-lucknow"
+        for user_id in ("u1", "u2"):
+            await server.set_match_queue_state(user_id, queue=queue, mode="same_college",
+                                               college="IIIT Lucknow", wifi="")
+            await server.enqueue_user(user_id, queue)
+        assert await server.find_match("u1", "same_college", "IIIT Lucknow", "") is None
+        match = await server.find_match("u2", "same_college", "IIIT Lucknow", "")
+        assert match["matched_user_id"] == "u1"
+        assert await redis.lrange(queue, 0, -1) == []
+        assert (await server.get_pending_match("u1"))["call_id"] == match["call_id"]
+
+    run_with_redis(redis_url, scenario)
+
+
+# --------------------------------------------------------------------------- #
+# 14. Hardening: blocks, reports, study sessions
+# --------------------------------------------------------------------------- #
+
+def test_report_with_auto_block_purges_queues_and_pending(api):
+    a, a_token = insert_user("a@iiitl.ac.in")
+    b, _ = insert_user("b@iitb.ac.in")
+    find(b["user_id"], "cross_college", b["college"])
+    assert server.matching_queues
+    response = api.post(
+        "/api/safety/report",
+        json={"reported_user_id": b["user_id"], "reason": "harassment", "auto_block": True},
+        headers=bearer(a_token),
+    )
+    assert response.status_code == 200
+    assert server.matching_queues == {}
+    assert server.block_pair_cache[server.block_pair_cache_key(a["user_id"], b["user_id"])][1] is True
+
+
+def test_block_cache_changes_arrive_from_other_instances(redis_url):
+    """Another instance publishes a block; this instance's listener applies it."""
+    async def scenario(redis):
+        listener = asyncio.create_task(server.listen_for_block_changes())
+        try:
+            await asyncio.sleep(0.2)  # let the listener subscribe
+            server.set_block_pair_cache("u1", "u2", False)
+            await redis.publish(server.block_events_channel(),
+                                server.json_dumps({"pair": "u1|u2", "blocked": True}))
+            for _ in range(50):
+                if server.block_pair_cache["u1|u2"][1] is True:
+                    break
+                await asyncio.sleep(0.02)
+            assert server.block_pair_cache["u1|u2"][1] is True
+            await redis.publish(server.block_events_channel(),
+                                server.json_dumps({"pair": "u1|u2", "blocked": None}))
+            for _ in range(50):
+                if "u1|u2" not in server.block_pair_cache:
+                    break
+                await asyncio.sleep(0.02)
+            assert "u1|u2" not in server.block_pair_cache  # unblock: re-read MongoDB next time
+        finally:
+            listener.cancel()
+            try:
+                await listener
+            except asyncio.CancelledError:
+                pass
+
+    run_with_redis(redis_url, scenario)
+
+
+def test_study_endpoints_check_existence_membership_and_content(api):
+    _, a_token = insert_user("a@iiitl.ac.in")
+    _, b_token = insert_user("b@iitb.ac.in")
+    created = api.post("/api/study/create-session", json={"topic": "Graphs", "problem": "Find a bridge"},
+                       headers=bearer(a_token)).json()["session"]
+    session_id = created["session_id"]
+
+    assert api.post("/api/study/study_missing/solution", json={"content": "x"},
+                    headers=bearer(a_token)).status_code == 404
+    outsider = api.post(f"/api/study/{session_id}/solution", json={"content": "Tarjan"}, headers=bearer(b_token))
+    assert outsider.status_code == 403
+    assert api.post(f"/api/study/{session_id}/join", headers=bearer(b_token)).status_code == 200
+    assert api.post(f"/api/study/{session_id}/solution", json={"content": "Tarjan's algorithm"},
+                    headers=bearer(b_token)).status_code == 200
+    abusive = api.post(f"/api/study/{session_id}/solution", json={"content": "shit answer"}, headers=bearer(b_token))
+    assert abusive.status_code == 400
+    assert api.post(f"/api/study/{session_id}/solution", json={"content": ""},
+                    headers=bearer(b_token)).status_code == 422
+    stored = run(server.db.study_sessions.find_one({"session_id": session_id}))
+    assert [solution["content"] for solution in stored["solutions"]] == ["Tarjan's algorithm"]
+
+
+# --------------------------------------------------------------------------- #
+# 15. Hardening: call membership for relays, end_call, friend calls
+# --------------------------------------------------------------------------- #
+
+def test_relays_end_call_and_friend_calls_are_limited_to_participants(live_server):
+    a, a_token = insert_user("a@iiitl.ac.in", name="Asha")
+    b, b_token = insert_user("b@iitb.ac.in", name="Bilal")
+    c, c_token = insert_user("c@nitw.ac.in", name="Chitra")
+    a_id, b_id, c_id = a["user_id"], b["user_id"], c["user_id"]
+    call_id = "call_members_01"
+    run(server.db.call_history.insert_one(
+        {"call_id": call_id, "participants": [a_id, b_id], "mode": "cross_college", "status": "matched"}))
+    run(server.db.friends.insert_many([{"user_id": c_id, "friend_id": b_id}, {"user_id": b_id, "friend_id": c_id}]))
+
+    async def scenario():
+        peers = {name: SignalingPeer() for name in ("a", "b", "c")}
+        for peer in peers.values():
+            await peer.connect(live_server)
+        try:
+            for name, (user_id, token) in {"a": (a_id, a_token), "b": (b_id, b_token), "c": (c_id, c_token)}.items():
+                await peers[name].sio.emit("register_user", {"user_id": user_id, "access_token": token})
+                await peers[name].next("registered")
+
+            # A registered user outside the call cannot inject signalling or chat.
+            await peers["c"].sio.emit("offer", {"offer": SDP_OFFER, "target_id": b_id, "call_id": call_id})
+            assert (await peers["c"].next("error"))["detail"] == "You cannot call this user."
+            await peers["c"].sio.emit("chat_message", {"target_id": b_id, "message": "hey", "call_id": call_id})
+            assert (await peers["c"].next("error"))["detail"] == "This chat is unavailable."
+            await peers["a"].sio.emit("chat_message", {"target_id": b_id, "message": "no call id"})
+            assert (await peers["a"].next("error"))["detail"] == "This chat is unavailable."
+            assert await peers["b"].nothing("offer") and await peers["b"].nothing("chat_message")
+
+            # A friend call cannot reuse (and overwrite) someone else's call id.
+            await peers["c"].sio.emit("friend_call_invite", {"target_id": b_id, "call_id": call_id})
+            assert (await peers["c"].next("error"))["detail"] == "Invalid call id."
+
+            # Only participants can end a call; the duration comes from the server.
+            await peers["c"].sio.emit("end_call", {"target_id": b_id, "call_id": call_id, "duration": 999})
+            assert (await peers["c"].next("error"))["detail"] == "Call session is no longer valid."
+            await peers["a"].sio.emit("call_ready", {"target_id": b_id, "call_id": call_id})
+            await peers["b"].sio.emit("call_ready", {"target_id": a_id, "call_id": call_id})
+            await peers["a"].next("call_ready")
+            await peers["a"].sio.emit("end_call", {"target_id": c_id, "call_id": call_id, "duration": 999})
+            # call_ended goes to the real peer, not to the target the client named.
+            assert (await peers["b"].next("call_ended")) == {"from_id": a_id, "call_id": call_id}
+            assert await peers["c"].nothing("call_ended")
+            await peers["b"].sio.emit("end_call", {"target_id": a_id, "call_id": call_id})
+            await peers["a"].next("call_ended")
+        finally:
+            for peer in peers.values():
+                if peer.sio.connected:
+                    await peer.sio.disconnect()
+
+    run(scenario())
+    call = run(server.db.call_history.find_one({"call_id": call_id}))
+    assert call["status"] == "ended" and call["ended_by"] == a_id  # second end_call changed nothing
+    assert call["started_at"] is not None and 0 <= call["duration"] <= 5
+    assert run(server.db.messages.count_documents({})) == 0
