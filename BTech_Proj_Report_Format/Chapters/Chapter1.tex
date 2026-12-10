@@ -1,128 +1,106 @@
 % Chapter 1
 
 \chapter{Introduction}
-
 \label{Chapter1}
 
-Real-time video has become an ordinary part of student life, yet the tools students use for it are built for people who already know each other. This project, \textbf{Rubaru} (Hindi--Urdu for ``face to face''), asks a different question: can a platform introduce \emph{strangers} to each other over live video, across institutional boundaries, without inheriting the abuse that made anonymous random chat infamous? Our answer is a random video chat service restricted to verified college students. Its one-line description, as submitted to Evaluation Board~5, is:
+Video calling is now an ordinary part of student life, but the tools students use are built for people who already know each other. \textbf{Rubaru} (Hindi--Urdu for ``face to face'') introduces \emph{strangers} to each other over live video across campuses, without the abuse that made anonymous random chat infamous. Its description, as submitted to Evaluation Board~5, is:
 
 \begin{quote}
 \emph{Rubaru --- random video chat for verified college students. Match instantly with students from campuses across India. Chat, video call, skip anytime. College email only --- no bots, no fakes, no creeps.}
 \end{quote}
 
-This chapter introduces the background and motivation, states the problem, maps the objectives to the description above, defines the scope of the work, and outlines the rest of the report.\footnote{The prototype was developed under the working name \emph{CampusLink}. All user-facing and API identity strings now read \emph{Rubaru}; REST paths, Socket.IO event names and WebRTC signaling were deliberately left unchanged during the rename.}
+\noindent This chapter gives the background and motivation, states the problem and objectives, and defines the scope.\footnote{The prototype was first built under the working name \emph{CampusLink}. All user-facing and API identity strings now read \emph{Rubaru}; REST paths and Socket.IO event names were kept unchanged during the rename.}
 
 \section{Background}
 \label{sec:ch1-background}
 
-\paragraph{Random video chat.} A random chat service pairs two online users who have never met and lets either of them end the conversation and move on to a new partner at any moment. Omegle popularised this ``skip to the next stranger'' interaction until the service shut down in November 2023~\cite{cbs2023omegle}. Chatroulette-style services followed the same model, and their misuse has been studied in the research literature~\cite{xing2011safevchat,cheng2012efficient}.
+A \emph{random chat} service pairs two online users who have never met and lets either of them move on to a new partner at any moment. Omegle made this ``skip to the next stranger'' interaction popular until it shut down in November 2023~\cite{cbs2023omegle}, and the misuse of Chatroulette-style services has been studied in the research literature~\cite{xing2011safevchat,cheng2012efficient}.
 
-\paragraph{Browser-native real-time communication.} WebRTC lets a web page capture the camera and microphone and exchange audio, video and data directly with another browser, without plugins~\cite{w3c2024webrtc,rfc8825}. WebRTC deliberately leaves \emph{signaling}, the exchange of session descriptions and network candidates, to the application~\cite{rfc8829}. Establishing a direct path between two devices behind Network Address Translators (NATs) relies on Interactive Connectivity Establishment (ICE)~\cite{rfc8445}, which combines addresses learned from STUN servers~\cite{rfc5389} with relayed addresses allocated on TURN servers~\cite{rfc5766}. A random video chat service therefore needs three things at once: an identity and matchmaking service, a low-latency signaling channel, and a connectivity strategy that still works when direct paths are blocked.
+WebRTC lets a web page exchange audio, video and data directly with another browser, without plugins~\cite{w3c2024webrtc,rfc8825}. It deliberately leaves \emph{signalling}, the exchange of session descriptions and network candidates, to the application~\cite{rfc8829}. A direct path between two devices behind Network Address Translators (NATs) is found by Interactive Connectivity Establishment (ICE)~\cite{rfc8445}, using addresses learned from STUN servers~\cite{rfc5389} and relayed addresses allocated on TURN servers~\cite{rfc5766}. A random video chat service therefore needs three things at once: identity and matchmaking, a low-latency signalling channel, and a connectivity strategy that still works when direct paths are blocked.
 
 \section{Motivation}
 \label{sec:ch1-motivation}
 
-Three observations motivated Rubaru.
-
 \begin{enumerate}[label=\textbf{M\arabic*.}, leftmargin=*]
-    \item \textbf{Campus siloing.} A student's academic and social network forms largely inside their own institution, so meeting a peer from another campus normally requires an event, a contact or luck. Studies of online social network use by college students associate it with \emph{bridging} social capital, that is, weak ties that connect otherwise separate groups~\cite{ellison2007benefits}. Rubaru applies the same idea in real time: it lets a student start a face-to-face conversation with a verified peer from a different campus within seconds, and it offers a cross-college mode that guarantees the partner is from another institution.
-
-    \item \textbf{Anonymity enables abuse.} Omegle's founder acknowledged when closing the service that it had been misused, including for serious crimes, and the closure followed several lawsuits~\cite{cbs2023omegle}. Measurement work on Chatroulette-style services built automated detectors precisely because misbehaving users were common and banning anonymous users is ineffective~\cite{xing2011safevchat,cheng2012efficient}. When identities cost nothing, a ban costs nothing to evade. Rubaru's premise is that binding every account to a verified institutional mailbox raises the cost of creating identities, and gives blocks and reports a durable subject.
-
-    \item \textbf{Restrictive networks break peer-to-peer calls.} Direct peer-to-peer media is the cheapest and lowest-latency option, but it depends on NAT traversal. In a large measurement of a live peer-to-peer network, only about 64\% of peers were behind a NAT or firewall that should allow UDP hole punching~\cite{halkes2011udp}. NATs whose mappings depend on the destination defeat addresses learned through STUN~\cite{rfc3489,rfc4787}. Shared campus and hostel networks are exactly the environments in which such restrictions should be expected. A usable service must therefore detect a failed path, escalate to a relay automatically, and verify that its relay credentials actually work. A misconfigured TURN server fails silently, and only on the strictest networks.
+    \item \textbf{Campus siloing.} A student's network forms mostly inside their own institution. Online social network use by college students is associated with \emph{bridging} social capital, the weak ties that connect separate groups~\cite{ellison2007benefits}. Rubaru applies this idea in real time, with a cross-college mode that guarantees the partner is from another institution.
+    \item \textbf{Anonymity enables abuse.} Omegle's founder acknowledged serious misuse when closing the service~\cite{cbs2023omegle}, and research on Chatroulette-style services built automated detectors because banning anonymous users does not work~\cite{xing2011safevchat,cheng2012efficient}. When identities cost nothing, so does evading a ban. Binding every account to a verified institutional mailbox raises that cost and gives blocks and reports a durable subject.
+    \item \textbf{Restrictive networks break peer-to-peer calls.} Direct media is the cheapest and fastest option, but in a large measurement of a live peer-to-peer network only about 64\% of peers were behind a NAT or firewall that permits UDP hole punching~\cite{halkes2011udp}. Shared hostel networks are exactly where such restrictions should be expected. A usable service must detect a failed path, move to a relay automatically, and verify that its relay credentials actually work, because a misconfigured TURN server fails silently and only on the strictest networks.
 \end{enumerate}
 
 \section{Problem Statement}
 \label{sec:ch1-problem}
 
 Design, implement and evaluate a web platform that:
-
 \begin{enumerate}[label=(\roman*), leftmargin=*]
-    \item admits only users who prove control of an institutional e-mail address of an Indian higher-education institution, and resists automated account creation and credential guessing;
-    \item pairs online users in real time under a chosen mode (same college, same network, or cross-college with $C_u \neq C_v$), in first-come-first-served order, never pairing a user with themselves and never letting a blocked pair start a call;
+    \item admits only users who prove control of an e-mail address of an Indian higher-education institution, and resists automated sign-up and credential guessing;
+    \item pairs online users in real time under a chosen mode (same college, same network, or cross-college with $C_u \neq C_v$), in arrival order, never pairing a user twice at once, with themselves, or with someone they have blocked, including when several server instances share the queues;
     \item connects each pair through a one-to-one audio/video call with text chat over the lowest-latency path available, and recovers automatically when the direct path fails;
     \item lets either participant skip, report or block the other at any time, and screens chat and profile text against an abuse policy; and
-    \item is demonstrably correct and measurably fast, as established by automated tests and reproducible benchmarks rather than by assertion.
+    \item is shown to be correct and fast by automated tests and reproducible measurements rather than by assertion.
 \end{enumerate}
 
 \section{Objectives}
 \label{sec:ch1-objectives}
 
-Table~\ref{tab:objectives} maps each clause of the Board~5 project description to a concrete engineering objective and to the part of this report where it is realised.
+Table~\ref{tab:objectives} maps each clause of the Board~5 description to an engineering objective and to the sections that realise it.
 
 \begin{table}[htbp]
 \centering
 \caption{Objectives derived from the Board~5 project description.}
 \label{tab:objectives}
 \small
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.17\linewidth}@{}}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.15\linewidth}@{}}
 \toprule
-\textbf{Description clause} & \textbf{Objective} & \textbf{Realised in} \\
+\textbf{Description clause} & \textbf{Objective} & \textbf{Sections} \\
 \midrule
-``random video chat for verified college students'' &
-\textbf{O1 -- Verified onboarding.} Accept only institutional domains; prove mailbox ownership with a single-use, expiring OTP; store bcrypt password hashes; issue signed JWT sessions. &
-Sec.~\ref{sec:ch3-verification-model}, \ref{sec:ch4-auth} \\
+``verified college students'' &
+\textbf{O1 -- Verified onboarding.} Accept only academic domains; prove mailbox ownership with a single-use, expiring, attempt-capped OTP; bcrypt passwords; short-lived access tokens with rotating refresh tokens. &
+\ref{sec:ch3-verification-model}, \ref{sec:ch4-auth} \\
 \addlinespace
 ``Match instantly with students from campuses across India'' &
-\textbf{O2 -- Mode-constrained matchmaking.} FIFO pairing over per-mode queues with $O(1)$ queue operations per request, including a cross-college mode that never pairs two students of the same institution. &
-Sec.~\ref{sec:ch3-matching}, \ref{sec:ch4-matchmaking} \\
+\textbf{O2 -- Mode-constrained matchmaking.} Arrival-order pairing over per-mode Redis queues with a bounded cost per request, an exclusive claim on every waiting user, and a cross-college mode that never pairs two students of one institution. &
+\ref{sec:ch3-matching}, \ref{sec:ch4-matchmaking} \\
 \addlinespace
 ``Chat, video call, skip anytime'' &
-\textbf{O3 -- Peer-to-peer calls.} One-to-one WebRTC audio/video with in-call chat, screen sharing and an immediate skip-to-next action.\newline
-\textbf{O4 -- Connectivity on restrictive networks.} A STUN-first recovery ladder with ICE restart, TURN-only rebuild and a managed fallback, plus a server-side TURN credential probe. &
-Sec.~\ref{sec:ch3-signaling}, \ref{sec:ch4-webrtc}, \ref{sec:ch4-turncheck} \\
+\textbf{O3 -- Peer-to-peer calls.} One-to-one WebRTC audio/video with in-call chat, screen sharing and skip-to-next.
+\textbf{O4 -- Connectivity on restrictive networks.} A STUN-first recovery ladder (ICE restart, relay-only rebuild, managed fallback) and a server-side TURN credential probe. &
+\ref{sec:ch3-signaling}, \ref{sec:ch4-webrtc} \\
 \addlinespace
-``College email only --- no bots, no fakes, no creeps'' &
-\textbf{O5 -- Trust and safety.} OTP and API rate limits, a five-attempt login lockout, text moderation, bidirectional blocking and reporting. &
-Sec.~\ref{sec:ch4-auth}, \ref{sec:ch4-safety} \\
+``no bots, no fakes, no creeps'' &
+\textbf{O5 -- Trust and safety.} Rate limits and lockouts, text moderation, blocking and reporting enforced on matchmaking and on every signalling relay. &
+\ref{sec:ch4-auth}, \ref{sec:ch4-safety} \\
 \addlinespace
 (all clauses) &
-\textbf{O6 -- Verifiable claims.} Automated unit, API and end-to-end signaling tests, and measured benchmarks of matchmaking, filtering, moderation and STUN/TURN code paths. &
-Sec.~\ref{sec:ch3-evaluation-plan}; Chapter~\ref{Chapter5} \\
+\textbf{O6 -- Verifiable claims.} Unit, API, concurrency and two-browser tests, and recorded benchmarks of every performance claim. &
+Chapter~\ref{Chapter5} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\section{Scope of the Work}
+\section{Scope}
 \label{sec:ch1-scope}
 
-\paragraph{In scope.} The deliverable is a working web application, consisting of a FastAPI/python-socketio backend with 33 REST endpoints and 13 Socket.IO events, and a React single-page client. It provides:
-\begin{itemize}[leftmargin=*]
-    \item e-mail OTP sign-up and password login;
-    \item three random-matching modes and skip-to-next;
-    \item WebRTC calls with in-call chat, screen sharing and a live connection-quality badge;
-    \item friends, direct messages and one-to-one friend calls;
-    \item call history, blocking and reporting;
-    \item an in-app network test backed by the server's STUN/TURN probe;
-    \item deployment configuration for Render (\texttt{render.yaml}).
-\end{itemize}
+\paragraph{Delivered.} A deployable web application: a FastAPI and python-socketio backend with 34 REST routes and 13 client-to-server Socket.IO events, and a React single-page client. It provides e-mail OTP sign-up and login, three matching modes with skip-to-next, WebRTC calls with chat, screen sharing and a live quality badge, friends with direct messages and friend calls, call history, blocking and reporting, an in-app network test backed by the server's STUN/TURN probe, and a Render deployment blueprint.
 
-\paragraph{Implemented but outside the main user flow.} Some capabilities exist only in the backend or are switched off by default, and are reported as such:
-\begin{itemize}[leftmargin=*]
-    \item the three \texttt{/api/study/*} endpoints for study sessions and \texttt{POST /api/ai/suggest-match} have no client screens;
-    \item reports are stored in MongoDB, but there is no moderator or administrator console to review them;
-    \item the hosted Google sign-in button is hidden unless \texttt{REACT\_APP\_ENABLE\_GOOGLE\_OAUTH=true}, although its backend callback is retained;
-    \item the Daily.co managed-video provider is used only when a Daily API key and domain are configured, so the default deployment is WebRTC-only;
-    \item AI ice-breakers fall back to three fixed conversation starters whenever the language-model integration is unavailable or fails.
-\end{itemize}
+\paragraph{Backend-ready, without a screen.} The three \texttt{/api/study/*} endpoints and \texttt{POST /api/ai/suggest-match} have no client screen, and stored reports have no administrator console. Google sign-in, the Daily.co managed-video provider and AI ice-breakers are optional and switched off unless configured. Chapter~\ref{Chapter6} lists these as future scope.
 
-\paragraph{Out of scope.} The following are not part of this work and are discussed as future work in Chapter~\ref{Chapter6}:
-\begin{itemize}[leftmargin=*]
-    \item automated image or video moderation of the kind studied in~\cite{xing2011safevchat};
-    \item group calls with more than two participants;
-    \item native mobile applications.
-\end{itemize}
+\paragraph{Out of scope.} Automated image or video moderation, group calls and native mobile applications.
 
-\paragraph{Evidence policy.} Every feature, constant and number in this report is taken from the source code or from measured runs recorded in the repository (\texttt{test\_reports/phase1\_metrics.json}). Items that need a live deployment with private credentials, namely screenshots of the running application and TURN round-trip times measured across real networks, are marked as \placeholder{\dots} blocks rather than estimated.
+\paragraph{Evidence policy.} Every feature, constant and number in this report is taken from the source code or from a recorded run in \texttt{test\_reports/}. Measurements that need a live deployment with private credentials, such as TURN round-trip times across real networks, are marked \placeholder{\dots} rather than estimated.
 
-\section{Organization of the Report}
+\section{Contributions}
+\label{sec:ch1-contrib}
+
+A basic ``Omegle clone'' tutorial pairs two sockets and forwards an offer and an answer. Rubaru had to solve the problems such a tutorial leaves out, and those are its contributions:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Institution-bound identity}: a domain policy with label-boundary sub-domain matching, an attempt-capped OTP, layered login throttles, and rotating refresh tokens with reuse detection (Section~\ref{sec:ch3-verification-model}).
+    \item \textbf{Race-free matchmaking across instances}: a bounded queue scan with an atomic claim and a waiting-user repair step, so that no user is paired twice, cross-college pairs never share a college, and blocked pairs are skipped (Algorithms~\ref{alg:matchmaking} and~\ref{alg:repair}). A 40-user concurrent test against real Redis checks these properties.
+    \item \textbf{Calls that survive hostile networks}: a readiness barrier, ICE candidate buffering, a four-tier recovery ladder, and an RFC~5389/5766 TURN probe written from the specification (Sections~\ref{sec:ch3-signaling} and~\ref{sec:ch4-webrtc}).
+    \item \textbf{Safety on the signalling path}: every relayed message is checked against call membership and a block cache that is invalidated across instances over Redis publish/subscribe (Section~\ref{sec:ch4-safety}).
+    \item \textbf{Measured evidence}: 146 backend tests, 19 frontend tests, a two-browser WebRTC test, and benchmarks over 144 matchmaking runs (Chapter~\ref{Chapter5}).
+\end{enumerate}
+
+\section{Organisation of the Report}
 \label{sec:ch1-organization}
 
-The rest of this report is organised as follows.
-\begin{itemize}[leftmargin=*]
-    \item \textbf{Chapter~\ref{Chapter2}} reviews the literature on random video chat safety and moderation, WebRTC media architectures, NAT traversal, and identity and token security, and identifies the gap Rubaru addresses.
-    \item \textbf{Chapter~\ref{Chapter3}} formulates the verification, matching and same-network bucketing problems mathematically and presents the proposed architecture, the signaling protocol, the connection recovery ladder and four algorithms.
-    \item \textbf{Chapter~\ref{Chapter4}} describes the system design and implementation: technology choices, the MongoDB and Redis data design, and the authentication, matchmaking, WebRTC, STUN/TURN probe and trust-and-safety modules, together with the user interface.
-    \item \textbf{Chapter~\ref{Chapter5}} reports the test and benchmark results.
-    \item \textbf{Chapter~\ref{Chapter6}} concludes the report and discusses limitations and future work.
-\end{itemize}
+Chapter~\ref{Chapter2} reviews related work and identifies the gap. Chapter~\ref{Chapter3} formulates the verification and matching problems and presents the architecture, signalling protocol and algorithms. Chapter~\ref{Chapter4} describes the implementation, module by module, and the team's division of work. Chapter~\ref{Chapter5} reports the tests and measurements, and Chapter~\ref{Chapter6} concludes with limitations and future scope.

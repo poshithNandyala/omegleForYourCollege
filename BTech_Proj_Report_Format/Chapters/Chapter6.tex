@@ -1,144 +1,66 @@
 % Chapter 6
 
-\chapter{Conclusion and Future Scope} % Main chapter title
+\chapter{Conclusion and Future Scope}
+\label{Chapter6}
 
-\label{Chapter6} % For referencing the chapter elsewhere, use \ref{Chapter6}
-
-%----------------------------------------------------------------------------
 \section{Conclusion}
 \label{sec:ch6-conclusion}
 
-This project set out to build the product in the Board~5 description: random video chat for verified college students, with instant matching across Indian campuses, chat, video and an immediate skip, restricted to college e-mail. Rubaru delivers it as a working web application, consisting of a FastAPI and python-socketio backend with 33 REST endpoints and 13 Socket.IO events, and a React client.
+Rubaru delivers the product described to Board~5, random video chat for verified college students, as a working web application: a FastAPI and python-socketio backend with 34 REST routes and 13 Socket.IO events over MongoDB and Redis, and a React client using browser WebRTC.
 
-Its main technical contributions are the following.
-\begin{itemize}[leftmargin=*]
-    \item \textbf{Verification.} A domain policy (a whitelist plus three academic suffixes, with development-only test domains), proof of mailbox ownership by a single-use six-digit OTP, bcrypt password storage and typed JWT sessions.
-    \item \textbf{Matching.} Three matching modes on FIFO queues. The cross-college mode never pairs two students of one institution (Proposition~\ref{prop:admissible}), and under sequential arrivals its waiting queue always holds a single college (Proposition~\ref{prop:single-college}).
-    \item \textbf{Calls.} A P2P-first WebRTC call path with a \texttt{call\_ready} barrier, buffering of early ICE candidates, and a recovery ladder whose escalations are bounded (Proposition~\ref{prop:bounded}). It is supported by a server-side probe that proves the TURN credentials work with a real RFC~5766 Allocate handshake.
-    \item \textbf{Safety.} Rate limits, a five-attempt login lockout, text moderation, and bidirectional blocking enforced on every signalling relay through a bounded cache.
-\end{itemize}
+What separates it from a tutorial clone is that the hard parts were treated as engineering problems in their own right: identity bound to an institutional mailbox, matchmaking that stays correct when two server instances share the queues, calls that start only after a readiness barrier and recover on restrictive networks, and safety checks on every relayed message. The video call itself is what browsers already provide; the project's value lies in everything around it that makes the call safe, correct and reliable.
 
-Every claim in the report is tied to code or to a recorded run. The backend suite has 113 tests and the frontend suite 13, and all of them pass. The benchmark of Chapter~\ref{Chapter5} recorded 64,140 pairs over 144 runs with no invariant violation, and an in-process pairing cost of 41.6--63.7\,$\mu$s at the median that does not grow from 100 to 2000 users. Where the evidence ends, the report says so. Live cross-network call quality, screenshots and the real relay fraction $f$ are marked as placeholders, not estimated.
-
-%----------------------------------------------------------------------------
 \section{Achievement of the Objectives}
 \label{sec:ch6-objectives}
 
-Table~\ref{tab:objectives-status} revisits the objectives of Table~\ref{tab:objectives} against the evidence of Chapter~\ref{Chapter5}.
+Table~\ref{tab:objectives-status} sets each objective of Chapter~\ref{Chapter1} against the evidence of Chapter~\ref{Chapter5}. Five are met; the connectivity objective is implemented but awaits live measurements.
 
 \begin{table}[htbp]
 \centering
-\caption{Objectives of Table~\ref{tab:objectives} against the evidence.}
+\caption{Objectives of Table~\ref{tab:objectives} against the evidence of Chapter~\ref{Chapter5}.}
 \label{tab:objectives-status}
-\small
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.17\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.25\linewidth}@{}}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.17\linewidth}@{}}
 \toprule
 \textbf{Objective} & \textbf{Evidence} & \textbf{Status} \\
 \midrule
-O1 -- Verified onboarding & Domain filter 162/162 in both configurations (Table~\ref{tab:domain}); 13 OTP and registration tests and 4 bcrypt/JWT tests pass (Table~\ref{tab:pytest}). & Met; \texttt{verify-otp} attempt cap and sub-domain matching outstanding \\
-\addlinespace
-O2 -- Mode-constrained matchmaking & 12 matchmaking and 3 Redis tests pass; 144 benchmark runs with zero same-college \textsf{CC} pairs and zero duplicate call ids; p50 independent of $N$ (Figure~\ref{fig:latency}). & Met for sequential arrivals; stale-entry cases open (Remark~\ref{rem:stale}) \\
-\addlinespace
-O3 -- Peer-to-peer calls & End-to-end signalling test relays offer, answer, ICE, screen-share and chat over a live server; production build compiles. & Implemented; media path not tested automatically \\
-\addlinespace
-O4 -- Connectivity on restrictive networks & Recovery ladder bounded by Proposition~\ref{prop:bounded}; TURN challenge--Allocate--Refresh verified on loopback (0.168\,ms p50). & Implemented; cross-network results pending (Table~\ref{tab:live}) \\
-\addlinespace
-O5 -- Trust and safety & Lockout, block-cache and moderation tests pass; chat moderation precision 0.9565 and recall 0.5946 (Table~\ref{tab:moderation-cm}). & Partly met; evasions pass and no review console \\
-\addlinespace
-O6 -- Verifiable claims & 113 + 13 passing tests; benchmark JSON with environment, methodology and caveats; every number in Chapter~\ref{Chapter5} traced to it. & Met, except the live measurements \\
+O1 Verified onboarding & Domain filter 170/170 in both configurations; 70 identity tests, including OTP guess cap, refresh rotation and reuse detection & Met \\
+O2 Matchmaking & 144 runs and a 40-user concurrent Redis test with no double pairing and no same-college pair; latency independent of $N$ & Met \\
+O3 Peer-to-peer calls & Two-browser call in the production build: video both ways, chat, end and re-queue; signalling relays tested over live sockets & Met \\
+O4 Restrictive networks & Recovery ladder implemented; TURN allocation verified on loopback & Implemented; live results pending (Table~\ref{tab:live}) \\
+O5 Trust and safety & 19 enforced rate limits; block and membership checks on every relay; cross-instance cache invalidation tested; moderation recall 0.5946 in chat & Met; moderation recall is low \\
+O6 Verifiable claims & Every figure and table value traced to \texttt{test\_reports/} and checked by \texttt{tools/check\_report.py} & Met \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-%----------------------------------------------------------------------------
 \section{Limitations}
 \label{sec:ch6-limitations}
 
-Section~\ref{sec:ch5-limitations} discussed the limitations in detail. In short:
+Besides the evaluation scope, the proxy-address assumption and the weak moderation recall of Chapter~\ref{Chapter5}:
 \begin{itemize}[leftmargin=*]
-    \item the evaluation ran on one machine with mocked MongoDB and loopback Redis and TURN, so it says nothing about call quality on real networks or about concurrent load;
-    \item \textsf{SW} mode rests entirely on the egress IP address, because the browser fingerprint does not influence the queue key and is often empty under mDNS masking;
-    \item the keyword moderation filter misses obfuscated abuse and allows contact details in chat;
-    \item the prototype is two large files, which makes the call logic hard to test in isolation;
-    \item several backend capabilities have no user interface yet.
+    \item \textbf{Shared TURN credentials.} \texttt{/api/rtc-config} requires a session, but every user receives the same static or Metered credential, which a user could extract and use outside Rubaru.
+    \item \textbf{Same-network mode} rests on the egress address, so carrier-grade NAT and multi-address campuses produce false positives and negatives.
+    \item \textbf{Token handling.} The 12-hour access token is kept in \texttt{localStorage} to authenticate sockets, where a cross-site scripting bug could read it; the refresh token stays in an \texttt{HttpOnly} cookie. Two tabs that refresh at the same moment present the same refresh token; the slower request is treated as reuse, so every refresh token of the user is revoked and that tab is signed out.
 \end{itemize}
 
-%----------------------------------------------------------------------------
 \section{Future Scope}
 \label{sec:ch6-future}
 
-The future work falls into three groups. First, fixes for the gaps this report found (Section~\ref{sec:ch6-fixes}). Second, structural changes that would let the system grow (Sections~\ref{sec:ch6-ddd} and~\ref{sec:ch6-streams}). Third, features built on the existing backend or beyond the current scope (Sections~\ref{sec:ch6-features} to~\ref{sec:ch6-scale}).
-
-\subsection{Correctness and Security Fixes}
-\label{sec:ch6-fixes}
-
-Each item below closes a gap found during this work, most of them recorded in Chapters~\ref{Chapter3}--\ref{Chapter5}. None removes or renames an existing REST path or Socket.IO event.
-\begin{enumerate}[leftmargin=*]
-    \item \textbf{Stale and ghost queue entries} (Remark~\ref{rem:stale}). The client should call \texttt{/api/match/cancel} when its 60\,s wait expires. \textup{\textsc{FindMatch}} should pop again, a bounded number of times, after discarding an entry whose state has expired, so that a stale head cannot strand compatible users.
-    \item \textbf{Blocked pairs in the queue.} \textup{\textsc{FindMatch}} should check the block cache for the popped candidate and re-queue it if the pair is blocked, rather than relying on the later refusal at \texttt{call\_ready}.
-    \item \textbf{OTP guessing.} \texttt{verify-otp} should count failed attempts per code and invalidate the code after a small number of failures, as the NIST guidelines require for short secrets~\cite{nist2017sp80063b}.
-    \item \textbf{Session tokens.} Login sets a 30-day refresh-token cookie, but no endpoint accepts it, so the 7-day access token is the only working credential. The client also keeps that token in \texttt{localStorage}, where any script running in the page can read it. A short-lived access token renewed through a refresh endpoint, with the client relying on the HttpOnly cookie and the Socket.IO connection authenticated from that cookie during the handshake, would limit the damage of a cross-site scripting bug.
-    \item \textbf{Unused rate limits.} The \texttt{auth\_send\_otp} and \texttt{auth\_login} entries of \texttt{RATE\_LIMITS} should either be enforced on their endpoints or removed, so that the configuration describes what the server does.
-    \item \textbf{Student sub-domains.} A whitelisted domain should also accept its sub-domains (for example a \texttt{student.} prefix), using the same label-boundary test that already protects against look-alike spoofs (Table~\ref{tab:domain}).
-    \item \textbf{Report-and-block path.} When a report sets \texttt{auto\_block}, the server should run the same queue and pending-match purge as \texttt{POST /api/safety/block}.
-    \item \textbf{Cross-instance block cache.} A block should invalidate the cache on every instance, for example by publishing the change over the Redis connection the server already holds. This removes the window of up to 30\,s.
-    \item \textbf{Call records.} \texttt{end\_call} should check that the caller is a participant, and should compute the duration on the server from the time both peers were released by \texttt{call\_ready}, not accept it from the client.
-    \item \label{item:study-fix}\textbf{Study endpoints.} \texttt{/api/study/\{id\}/solution} should check that the session exists and that the caller is a participant, and study content should pass through \texttt{content\_is\_disallowed} like every other user text.
-    \item \textbf{TURN credentials.} \texttt{GET /api/rtc-config} returns the ICE configuration, including TURN credentials when they are configured, without authentication. It should require a session, and the server should issue short-lived credentials per user so that a leaked credential cannot be used as a free relay.
-    \item \textbf{Match notification.} Instead of the waiting user learning of a match at its next 650\,ms poll, the server should push the match over the user's Socket.IO room, keeping polling only as a fallback (Section~\ref{sec:ch5-matching}).
-\end{enumerate}
-
-\subsection{Domain-Driven Modularisation}
-\label{sec:ch6-ddd}
-
-The 3,372-line \texttt{server.py} and the 4,070-line \texttt{App.js} should be divided along the boundaries this report already uses, following domain-driven design~\cite{evans2003ddd}. The backend would have six modules:
+\paragraph{Backend-ready features.} Three capabilities exist in the backend but have no screen:
 \begin{itemize}[leftmargin=*]
-    \item \emph{identity}: domain policy, OTP, credentials and tokens;
-    \item \emph{matchmaking}: queues, pending matches and \textup{\textsc{FindMatch}};
-    \item \emph{calls and signalling}: \texttt{call\_ready}, the relays and call records;
-    \item \emph{trust and safety}: moderation, blocks, reports and rate limits;
-    \item \emph{social}: friends and direct messages;
-    \item \emph{network diagnostics}: the STUN/TURN probe and ICE configuration.
-\end{itemize}
-Each module would own its data and reach MongoDB and Redis through small repository interfaces. Tests could then substitute in-memory implementations instead of patching module globals, and a module such as matchmaking could later be deployed on its own. On the client, the call lifecycle would move into a dedicated hook with the \texttt{RTCPeerConnection} injected, so the recovery ladder and ICE buffering (Algorithms~\ref{alg:ladder} and~\ref{alg:icebuffer}) could be unit-tested against a fake connection.
-
-\subsection{Redis Streams for Signalling}
-\label{sec:ch6-streams}
-
-Signalling events between instances currently travel through the Socket.IO Redis manager, which uses publish/subscribe~\cite{pythonsocketioManagers}. Publish/subscribe keeps no history, so a message published while an instance is restarting is lost, and the client must rely on its watchdog and recovery ladder. Redis Streams provide an append-only log with consumer groups and explicit acknowledgement, so entries that were not acknowledged can be read again or reassigned to another consumer~\cite{redisStreams}. Writing each call's offer, answer and candidates to a per-call stream with a short expiry would let a client that reconnects replay what it missed, would give an ordered record for debugging failed calls, and would allow the same mechanism to carry the match notifications of Section~\ref{sec:ch6-fixes}.
-
-\subsection{Features on the Existing Backend}
-\label{sec:ch6-features}
-
-Several capabilities are implemented in the backend but have no client screen. They are \emph{backend-ready} and not user-visible in this release.
-\begin{itemize}[leftmargin=*]
-    \item \textbf{Study Buddy.} The three \texttt{/api/study/*} endpoints already create a session with a topic and problem, add participants and store submitted solutions. The missing piece is the interface: a study room that opens from a call with a student whose ``looking for'' tags include \emph{study buddy}, with a shared interactive whiteboard and a problem-and-solutions panel. Whiteboard strokes are small and frequent, so they suit a WebRTC data channel between the two peers. The session document would store snapshots and the final solutions. The fix in item~\ref{item:study-fix} of Section~\ref{sec:ch6-fixes} is a precondition.
-    \item \textbf{Moderation console.} Reports and moderation incidents are stored, and the seeded administrator account already carries \texttt{role: admin}, but no endpoint checks that role. A console would need role-checked endpoints to list reports with their call context, review incidents, and act on accounts (warn, suspend or ban), with every action recorded in an audit log. Human review of this kind is what makes report buttons meaningful~\cite{gillespie2018custodians}.
-    \item \textbf{Other screens.} A public profile view on \texttt{GET /api/users/\{user\_id\}} and a suggestions panel on \texttt{POST /api/ai/suggest-match}, which already excludes blocked users and falls back to unranked candidates when the language model is unavailable.
+    \item \textbf{Study Buddy.} The \texttt{/api/study/*} endpoints already manage sessions, membership and moderated solutions; a study room with a shared whiteboard over a WebRTC data channel would complete the feature.
+    \item \textbf{Moderation console.} Reports and moderation incidents are stored and the seeded administrator carries \texttt{role: admin}, but no endpoint checks that role. Role-checked endpoints to review reports and to warn, suspend or ban accounts are what make reporting meaningful~\cite{gillespie2018custodians}.
+    \item \textbf{AI suggestions.} \texttt{POST /api/ai/suggest-match} ranks users by ``looking for'' tags (with a language model if configured) but has no panel.
 \end{itemize}
 
-\subsection{End-to-End Encryption}
-\label{sec:ch6-e2ee}
+\paragraph{Security and operations.} Run the measurements of Table~\ref{tab:live}; issue short-lived per-user TURN credentials derived on the server, so a leaked credential expires quickly; make the number of trusted proxy hops configurable, counting the client address from the right of \texttt{X-Forwarded-For}; and authenticate sockets from the \texttt{HttpOnly} cookie during the Socket.IO handshake, coordinating refreshes across tabs with a shared lock.
 
-On the default path, media already travels encrypted between the two browsers. A TURN server relays packets at the transport level~\cite{rfc8656} and does not hold the media keys negotiated by the endpoints. Two parts of the system are not end-to-end encrypted.
+\paragraph{Architecture.}
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Managed SFU fallback.} An SFU terminates the encryption of each hop and can access the media. SFrame adds authenticated encryption of whole media frames between the endpoints and leaves only the metadata the SFU needs readable~\cite{rfc9605}. The browser hook for such per-frame processing is the WebRTC Encoded Transform API~\cite{w3c2026encodedtransform}. SFrame does not define key exchange~\cite{rfc9605}. In Rubaru the keys would have to travel over a channel that the signalling server cannot alter, or be confirmed by the users, for example by comparing a short code; otherwise the server could substitute its own keys.
-    \item \textbf{Chat.} In-call chat and direct messages pass through the server, which moderates and stores them. End-to-end encrypted chat would remove the server's ability to moderate text. This is a policy choice between privacy and safety, not only an engineering task. A possible compromise is to encrypt the content and run moderation on the client, with reports uploading the reported messages.
+    \item \textbf{Modularisation.} The backend and the client are each one large file. Split \texttt{server.py} along the four modules of Table~\ref{tab:team}, following domain-driven design~\cite{evans2003ddd}, and move the client's call lifecycle into a hook with an injected \texttt{RTCPeerConnection} so the ladder and ICE buffering can be unit-tested.
+    \item \textbf{Redis Streams for signalling.} Publish/subscribe loses messages published while an instance restarts; a short-lived per-call stream with acknowledgement~\cite{redisStreams} would let a reconnecting client replay missed offers and candidates.
+    \item \textbf{End-to-end encryption on the SFU path.} An SFU can read the media it forwards; SFrame~\cite{rfc9605}, applied through the WebRTC Encoded Transform API~\cite{w3c2026encodedtransform}, would encrypt frames end to end.
 \end{itemize}
 
-\subsection{Safety, Scale and Reach}
-\label{sec:ch6-scale}
-
-\begin{itemize}[leftmargin=*]
-    \item \textbf{Stronger text moderation.} Normalise text before matching (letter substitutions, separators, repeated letters and inflections), detect contact details in reformatted forms, and add a trained classifier for Hindi, English and mixed Hinglish text. Table~\ref{tab:moderation-cat} would serve as the regression test.
-    \item \textbf{Image and video moderation.} Automated detection of obscene video in random chat, as studied by Xing et al.\ and Cheng et al.~\cite{xing2011safevchat,cheng2012efficient}, is outside this project's scope (Section~\ref{sec:ch1-scope}). A privacy-preserving variant would classify sampled frames on the device and report only the result.
-    \item \textbf{Group calls.} Calls with more than two participants need an SFU. Selective forwarding of only the most relevant streams keeps the bandwidth manageable~\cite{grozev2015lastn}, and open-source SFUs have been compared for this purpose~\cite{andre2018comparative}.
-    \item \textbf{Native mobile applications.} A native or hybrid mobile client would bring push notifications for friend calls and better control of the camera. The REST and Socket.IO contracts in Appendices~\ref{AppendixA} and~\ref{AppendixB} are the interface it would implement.
-    \item \textbf{Measurement campaign.} Before a public launch, the team should fill Table~\ref{tab:live} on real campus and mobile networks, estimate the relay fraction $f$ for the cost model of Section~\ref{sec:ch5-bandwidth}, and load-test the deployed service with concurrent clients against managed MongoDB and Redis.
-\end{itemize}
-
-%----------------------------------------------------------------------------
-\section{Closing Remarks}
-\label{sec:ch6-closing}
-
-Rubaru shows that verified, cross-campus random video chat can be built with standard web technology, keeping media peer-to-peer so that server-mediated traffic is limited to the calls that need a relay. This works only if the hard parts are treated as first-class problems: verification, matching constraints, NAT traversal and safety. The prototype meets the Board~5 description and backs its claims with tests and measurements. Its remaining gaps are known and documented, and each has a concrete remedy.
+\paragraph{Safety and reach.} Normalise text before matching and add a trained classifier for Hindi, English and Hinglish, using the moderation corpus as a regression test; study privacy-preserving on-device image moderation in the spirit of~\cite{xing2011safevchat,cheng2012efficient}; add group study calls through an SFU~\cite{grozev2015lastn}; and build a mobile client against the API of Appendix~\ref{AppendixA}.

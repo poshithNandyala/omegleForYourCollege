@@ -1,4 +1,4 @@
-\documentclass[12pt, a4paper]{book}
+\documentclass[12pt, a4paper, openany]{book}
 
 \usepackage[utf8]{inputenc} 
 \usepackage[T1]{fontenc}
@@ -21,7 +21,10 @@
 \usepackage{listings}
 \usepackage{xcolor}
 \usepackage{enumitem}
+\usepackage{caption}
+\captionsetup[table]{position=top, skip=6pt}
 \usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=blue!45!black, citecolor=green!35!black, urlcolor=blue!45!black}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
 \usepackage[square,numbers]{natbib}
@@ -58,13 +61,6 @@
   \end{figure}%
 }
 
-% Theorem-like environments (LaTeX kernel \newtheorem; no extra package).
-\newtheorem{definition}{Definition}[chapter]
-\newtheorem{proposition}{Proposition}[chapter]
-\newtheorem{corollary}{Corollary}[chapter]
-\newtheorem{remark}{Remark}[chapter]
-\newenvironment{proof}{\par\noindent\textit{Proof.}\ }{\hfill$\square$\par\medskip}
-
 % Code listings (ASCII only).
 \lstset{
   basicstyle=\ttfamily\footnotesize,
@@ -82,6 +78,16 @@
   xrightmargin=2pt
 }
 
+% Float placement: let figures share pages with text instead of
+% leaving half-empty float pages.
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.12}
+\renewcommand{\floatpagefraction}{0.75}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
+\raggedbottom
+
 \begin{document}
 
     \sloppy
@@ -98,14 +104,14 @@
 
     \listoftables
 
-    \listofalgorithms
-
-    \cleardoublepage
-
     %--------------------------------------------------------------------------------------
     %	THESIS CONTENT - CHAPTERS
     %--------------------------------------------------------------------------------------
-    \mainmatter
+    % \mainmatter without its \cleardoublepage, so no blank page is inserted
+    % when the front matter ends on an even page.
+    \clearpage
+    \makeatletter\@mainmattertrue\makeatother
+    \pagenumbering{arabic}
 
     \setcounter{page}{1}
 

@@ -1,113 +1,57 @@
 % Chapter 3
 
 \chapter{Problem Formulation and Proposed Methodology}
+\label{Chapter3}
 
-\label{Chapter3} % For referencing the chapter elsewhere, use \ref{Chapter3}
+This chapter turns the problem statement into precise requirements and presents the method: the verification model, the matching problem and its algorithm, same-network bucketing, the system architecture, and the signalling and recovery protocol.
 
-This chapter formalises the problems that Rubaru solves and the methods it uses to solve them. Section~\ref{sec:ch3-model} fixes the notation. Section~\ref{sec:ch3-verification-model} models identity verification, Section~\ref{sec:ch3-matching} states the matching problem and proves the properties the queue design guarantees, and Section~\ref{sec:ch3-network} defines the same-network bucket. Section~\ref{sec:ch3-arch} presents the system architecture, Section~\ref{sec:ch3-signaling} the call signalling protocol and its recovery ladder, and Section~\ref{sec:ch3-algorithms} the four core algorithms. Section~\ref{sec:ch3-evaluation-plan} closes with the evaluation plan whose results appear in Chapter~\ref{Chapter5}.
+\paragraph{Notation.} $\mathcal{U}$ is the set of registered users. Each user $u$ has an e-mail address $e_u$, a college $C_u$ derived from its domain, and, in same-network mode, a network bucket $W_u$. A request asks for a mode $m \in \{\textsf{SC}, \textsf{SW}, \textsf{CC}\}$ (same college, same network, cross-college). $B_{uv} = 1$ if either user has blocked the other, and $B$ is symmetric. $\nu(\cdot)$ normalises a string into a queue-key fragment. $Q_k$ is the Redis list with key $k$; $\sigma(u)$ is $u$'s queue state (queue, mode, college, bucket); and $\pi(u)$ is a pending match waiting to be collected by $u$.
 
-Every constant in this chapter is taken from the source code (\texttt{backend/server.py} and \texttt{frontend/src/App.js}). Where the implementation departs from the ideal model, the departure is stated explicitly rather than modelled away.
-
-%----------------------------------------------------------------------------
-\section{System Model and Notation}
-\label{sec:ch3-model}
-
-Rubaru serves a set of registered users who log in from browsers and ask to be paired, one-to-one, for a live video call in one of three modes. Table~\ref{tab:notation} lists the symbols used in the rest of the chapter.
-
-\begin{table}[htbp]
-\centering
-\caption{Notation used in the problem formulation.}
-\label{tab:notation}
-\small
-\begin{tabularx}{\linewidth}{@{}lX@{}}
-\toprule
-\textbf{Symbol} & \textbf{Meaning} \\
-\midrule
-$\mathcal{U}$ & Set of registered users; $u, v \in \mathcal{U}$. \\
-$e_u,\ d_u$ & E-mail address of $u$ and its domain (the part after \texttt{@}, lower-cased). \\
-$\mathcal{W}$ & Whitelist \texttt{INDIAN\_COLLEGE\_DOMAINS} (116 entries). \\
-$\Sigma$ & Academic suffixes $\{\texttt{.ac.in}, \texttt{.edu.in}, \texttt{.ernet.in}\}$. \\
-$\mathcal{T}^{*}$ & Development-only test domains $\{\texttt{test.edu.in}, \texttt{college.ac.in}\}$. \\
-$K$ & Curated map \texttt{KNOWN\_COLLEGE\_NAMES} from domain to institution name (108 entries). \\
-$\kappa(d)$ & College-name function; $C_u = \kappa(d_u)$ is the college of $u$. \\
-$\nu(\cdot)$ & Queue-key normalisation: lower-case, replace each run of characters outside \texttt{[a-z0-9.\_-]} with \texttt{-}, trim \texttt{-}. \\
-$\mathcal{M}$ & Modes $\{\textsf{SC}, \textsf{SW}, \textsf{CC}\}$: same college, same network (\texttt{same\_wifi}), cross college. \\
-$W_u$ & Same-network bucket of $u$ for the current request (Section~\ref{sec:ch3-network}). \\
-$\varphi_u$ & Optional client-side network fingerprint (SHA-256 hex digest). \\
-$B$ & Block matrix, $B \in \{0,1\}^{|\mathcal{U}|\times|\mathcal{U}|}$. \\
-$k_m(u)$ & Redis queue key of $u$ in mode $m$. \\
-$Q_k$ & FIFO list stored at key $k$ (Redis list; head is the oldest entry). \\
-$\sigma(u)$ & Queue state of $u$: (queue, mode, college, bucket); expires after 90\,s. \\
-$\pi(u)$ & Pending match of $u$: (partner, call id, mode, initiator flag); expires after 30\,s. \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-\paragraph{Block matrix.} Let $\mathcal{B} \subseteq \mathcal{U}\times\mathcal{U}$ be the set of directed block records in the \texttt{blocks} collection. Rubaru treats a block in either direction as a block of the pair:
-\begin{equation}
-B_{uv} = \begin{cases} 1 & \text{if } (u,v) \in \mathcal{B} \ \lor\ (v,u) \in \mathcal{B},\\ 0 & \text{otherwise,}\end{cases}
-\qquad\text{so that}\qquad B = B^{\top},\quad B_{uu} = 0 .
-\label{eq:block-matrix}
-\end{equation}
-$B_{uu}=0$ holds because the block endpoint rejects self-blocking with HTTP~400.
-
-%----------------------------------------------------------------------------
 \section{Identity and Verification Model}
 \label{sec:ch3-verification-model}
 
-The first design goal is that every user is a student of a real institution, so that misbehaviour has an accountable identity (gap G1 in Section~\ref{sec:ch2-gap}). Rubaru approximates ``is a student'' by ``controls an inbox at an academic domain''.
+Rubaru approximates ``is a student'' by ``controls an inbox at an academic domain'' (gap G1).
 
-\paragraph{Domain acceptance.} For an address $e$ with domain $d$, the acceptance predicate implemented by \texttt{is\_valid\_college\_email} is
+\paragraph{Domain acceptance.} Write the domain of $e$ as $d = \ell_1.\ell_2.\cdots.\ell_n$ and its suffixes of at least two labels as $s_i = \ell_i.\cdots.\ell_n$ for $1 \le i < n$ (so $s_1 = d$). With a whitelist $\mathcal{W}$ of 113 institutional domains, the suffix set $\Sigma = \{\texttt{.ac.in}, \texttt{.edu.in}, \texttt{.ernet.in}\}$ and the development-only test domains $\mathcal{T}$, the server accepts
 \begin{equation}
 \mathrm{Valid}(e) =
 \begin{cases}
-\textit{dev} & \text{if } d \in \mathcal{T}^{*}_{\uparrow},\\[2pt]
-\textsf{true} & \text{else if } d \in \mathcal{W} \ \lor\ \exists\,s \in \Sigma : d \text{ ends with } s,\\[2pt]
+\textit{dev} & \text{if } \exists\, i : s_i \in \mathcal{T},\\[2pt]
+\textsf{true} & \text{else if } \exists\, i : s_i \in \mathcal{W} \ \lor\ \exists\, \sigma \in \Sigma : d \text{ ends with } \sigma,\\[2pt]
 \textsf{false} & \text{otherwise,}
 \end{cases}
 \label{eq:valid-domain}
 \end{equation}
-where $\mathcal{T}^{*}_{\uparrow}$ is the set of test domains together with all their subdomains, and $\textit{dev}$ is true exactly when \textsf{APP\_ENV} is \textsf{development}.
-The test domains are checked first, so they are rejected in production even though they end with an academic suffix. Membership in $\mathcal{W}$ is an exact match: 13 whitelisted institutions use domains outside $\Sigma$ (for example \texttt{nitt.edu}, \texttt{thapar.edu}, \texttt{lpu.in}), and a subdomain of one of these is accepted only if it is itself listed (as \texttt{learner.manipal.edu} and \texttt{pesu.pes.edu} are).
+where $\textit{dev}$ is true only when \textsf{APP\_ENV} is \textsf{development}. Matching whole labels lets a student sub-domain such as \texttt{student.nitt.edu} through while rejecting look-alikes such as \texttt{evilnitt.edu} or \texttt{nitt.edu.example.com}.
 
-\paragraph{College identity.} Write $d = \ell_1.\ell_2.\cdots.\ell_n$ and let $s_i = \ell_i.\cdots.\ell_n$ for $i = 1,\dots,n-1$. The college of $u$ is
-\begin{equation}
-\kappa(d) =
-\begin{cases}
-K\big(s_{i^{*}}\big), & i^{*} = \min\{\, i : s_i \in \operatorname{dom} K \,\} \text{ exists},\\
-\mathrm{Fmt}(d), & \text{otherwise,}
-\end{cases}
-\label{eq:college-map}
-\end{equation}
-where $\mathrm{Fmt}$ removes the first matching suffix among \texttt{.ac.in}, \texttt{.edu.in}, \texttt{.ernet.in}, \texttt{.edu}, \texttt{.in}, replaces dots with spaces and title-cases the result. The label walk lets student mail hosts resolve to their institute: \texttt{smail.iitm.ac.in} $\mapsto$ IIT Madras and \texttt{iiitl.ac.in} $\mapsto$ IIIT Lucknow, while an unlisted \texttt{xyz.ac.in} $\mapsto$ ``Xyz''. The 108 domains in $K$ map to 104 distinct names, and $\nu$ is injective on those 104 names, so two curated colleges never share a same-college queue.
+\paragraph{College identity.} The college is $C_u = K(s_{i^{*}})$ for the longest suffix $s_{i^{*}}$ found in a curated map $K$ of 108 domains (so \texttt{smail.iitm.ac.in} $\mapsto$ IIT Madras), and otherwise a name formatted from the domain. Two curated colleges never share a same-college queue.
 
-\paragraph{Proof of inbox control.} Registration requires a one-time password (OTP) $o$ of six digits, each drawn with \texttt{secrets.randbelow(10)}, so $o$ is uniform over $10^6$ codes. It is sent to $e$. A code is valid for 10~minutes and can be used only once; requesting a new code deletes the previous one; and at most 3 codes are sent per (IP address, e-mail) pair in any 10-minute window. A successful verification is remembered for 30~minutes, within which the account must be created. If an adversary who does not control the inbox submits $k$ distinct guesses against one code,
+\paragraph{Proof of inbox control.} A one-time password (OTP) of six digits, each drawn with \texttt{secrets.randbelow(10)}, is e-mailed to $e$. It expires after 10~minutes, is deleted on use or when a new code is requested, and is \emph{destroyed after 5 wrong guesses}. At most 3 codes are sent per (IP, address) pair per 10~minutes and 60 per IP per hour. For an attacker who does not control the inbox,
 \begin{equation}
-\Pr[\text{guess accepted}] = \frac{k}{10^{6}} .
+\Pr[\text{one code guessed}] \le \frac{5}{10^{6}}, \qquad
+\Pr[\text{success within } n \text{ codes}] \le \frac{5n}{10^{6}},
 \label{eq:otp-guess}
 \end{equation}
-The send limit bounds how many codes can be issued, but the verification endpoint itself has no attempt counter, so $k$ is bounded only by request throughput during the code's 10-minute lifetime. Section~\ref{sec:ch4-auth} records this as a hardening item.
+and $n$ is itself bounded by the send limits. Codes are compared in constant time (\texttt{hmac.compare\_digest}). A successful verification is remembered for 30~minutes, within which the account must be created.
 
-\paragraph{Sessions.} After registration or login the server issues an HS256 JSON Web Token~\cite{rfc7519} with claims $\{\textit{sub}, \textit{email}, \textit{type} = \texttt{access}, \textit{exp} = t_0 + 7\,\text{d}\}$, plus a refresh token with $\textit{type} = \texttt{refresh}$ and a 30-day expiry. A request carrying token $\tau$ (from the \texttt{access\_token} cookie, else the \texttt{Authorization: Bearer} header) is accepted if and only if
+\paragraph{Sessions.} Login issues an HS256 JSON Web Token~\cite{rfc7519} of type \texttt{access} that expires after 12~hours, and a refresh token of type \texttt{refresh} carrying a random identifier \textit{jti}, valid for 30~days and stored in the \texttt{refresh\_tokens} collection. A request with token $\tau$ is accepted if and only if
 \begin{equation}
 \begin{aligned}
-\mathrm{Accept}(\tau) \iff{} & \mathrm{Verify}^{\mathrm{HS256}}_{K}(\tau) \ \land\ t_{\mathrm{now}} < \textit{exp}(\tau)\\
-& \land\ \textit{type}(\tau) = \texttt{access} \ \land\ \textit{sub}(\tau) \in \mathcal{U},
+\mathrm{Accept}(\tau) \iff{} & \mathrm{Verify}^{\mathrm{HS256}}_{K}(\tau) \ \land\ t_{\mathrm{now}} < \textit{exp}(\tau) \\
+& \land\ \textit{type}(\tau) = \texttt{access} \ \land\ \textit{sub}(\tau) \in \mathcal{U}.
 \end{aligned}
 \label{eq:jwt-accept}
 \end{equation}
-where $K$ is the server's \texttt{JWT\_SECRET}.
-The algorithm is fixed to HS256 on decode, which follows the JWT best-current-practice advice against algorithm confusion~\cite{rfc8725}.
+Fixing the algorithm and typing the tokens follows the JWT best-practice advice~\cite{rfc8725}. \texttt{POST /api/auth/refresh} \emph{rotates}: it atomically marks the presented \textit{jti} as revoked and issues a new pair. A refresh token that is presented again after rotation must have been copied, so every refresh token of that user is revoked (reuse detection). Logout revokes the presented token.
 
-\paragraph{Login throttling.} Failed password logins are counted per (IP address, e-mail) identifier. The fifth failure locks the identifier for 15~minutes, a successful login deletes the counter, and the counter document expires through a 24-hour TTL index.
+\paragraph{Login throttling.} Failed logins are limited at three levels: 5 failures per (IP, account) lock that pair for 15~minutes; 20 failures per account from any IP, and 50 per IP across accounts, are refused for 15~minutes. The per-account cap holds even if an attacker rotates IP addresses, as NIST SP~800-63B requires~\cite{nist2017sp80063b}.
 
-%----------------------------------------------------------------------------
 \section{The Matching Problem}
 \label{sec:ch3-matching}
 
-\paragraph{Admissible pairs.} A user $u$ who asks for mode $m$ may be paired only with a partner $v$ that satisfies
+\paragraph{Admissible pairs.} In mode $m$, user $u$ may be paired only with a partner $v$ such that
 \begin{equation}
-A_m(u,v) \iff u \neq v \ \land\
+A_m(u,v) \iff u \neq v \ \land\ B_{uv} = 0 \ \land\
 \begin{cases}
 \nu(C_u) = \nu(C_v) & m = \textsf{SC},\\
 \nu(W_u) = \nu(W_v) & m = \textsf{SW},\\
@@ -115,139 +59,117 @@ C_u \neq C_v & m = \textsf{CC}.
 \end{cases}
 \label{eq:admissible}
 \end{equation}
-The cross-college constraint $C_u \neq C_v$ is what distinguishes Rubaru from a single-campus network: a user in \textsf{CC} mode is never shown a classmate.
-
-\paragraph{Queue keys.} The server implements the \textsf{SC} and \textsf{SW} equalities by construction, with one queue per value:
+The equalities are implemented by construction, with one queue per value; the inequality of \textsf{CC} cannot be a key, so all \textsf{CC} users share one global queue:
 \begin{equation}
-\begin{aligned}
-k_{\textsf{SC}}(u) &= \texttt{queue:college:}\,\nu(C_u),\\
-k_{\textsf{SW}}(u) &= \texttt{queue:wifi:}\,\nu(W_u),\\
-k_{\textsf{CC}}(u) &= \texttt{queue:global},
-\end{aligned}
+\begin{gathered}
+k_{\textsf{SC}}(u) = \texttt{queue:college:}\nu(C_u), \qquad
+k_{\textsf{SW}}(u) = \texttt{queue:wifi:}\nu(W_u), \\
+k_{\textsf{CC}}(u) = \texttt{queue:global}.
+\end{gathered}
 \label{eq:queue-key}
 \end{equation}
-each prefixed with the deployment namespace (\texttt{rubaru:} by default). The inequality of \textsf{CC} cannot be expressed as a key, so all \textsf{CC} users share one global queue and the constraint is checked when a candidate is taken from it.
 
-\paragraph{Call admission.} Being paired does not by itself allow two users to exchange media. A call $\textit{id}$ between $u$ and $v$ is admitted only if
-\begin{equation}
-\mathrm{Admit}(u, v, \textit{id}) \iff \{u, v\} = \mathrm{participants}(\textit{id}) \ \land\ B_{uv} = 0 .
-\label{eq:admit}
-\end{equation}
-The full predicate is checked when the call session is fetched and on \texttt{call\_ready}. Every relayed signalling message is re-checked against $B$ through the block cache, and receiving clients discard messages whose sender or call id do not match their current call (Section~\ref{sec:ch3-signaling}).
-
-\paragraph{Requirements.} The matching subsystem is designed to satisfy:
+\paragraph{Requirements.} Two API instances share one Redis, so requests for the same queue can interleave. The matcher must satisfy:
 \begin{enumerate}[label=\textbf{R\arabic*}, leftmargin=*]
-    \item \textbf{Admissibility.} Every pair formed in mode $m$ satisfies $A_m$.
-    \item \textbf{Exclusivity.} A waiting user is consumed by at most one requester, even with two API instances sharing one Redis.
-    \item \textbf{Safety.} No call between $u$ and $v$ with $B_{uv} = 1$ reaches media negotiation.
-    \item \textbf{Responsiveness.} Each poll costs $O(1)$ Redis commands, and a requester is paired on its first request whenever an admissible partner is waiting at the head of its queue.
+    \item \textbf{Admissibility.} Every pair formed satisfies $A_m$, including $B_{uv} = 0$.
+    \item \textbf{Exclusivity.} A user is part of at most one new pair at a time, even if the queue holds duplicate or stale entries for it.
+    \item \textbf{Progress.} If two admissible users are waiting in the same queue, one of them is paired at its next poll, even if they enqueued simultaneously.
+    \item \textbf{Bounded cost.} A request issues a constant number of Redis commands, independent of the queue length.
 \end{enumerate}
 
-\paragraph{Procedure.} Clients poll \texttt{POST /api/match/find} every 650\,ms (\texttt{MATCH\_POLL\_INTERVAL\_MS}) and stop after 60\,s. On each poll the server first consumes a pending match $\pi(u)$ if one exists; otherwise it runs \textup{\textsc{FindMatch}} (Algorithm~\ref{alg:matchmaking}). A user who is already waiting in the same queue only refreshes $\sigma(u)$ and the queue's TTL; matching is always performed by the \emph{next arrival}, which pops the head of the queue. The arrival becomes the WebRTC initiator, and the popped partner learns about the match at its next poll through $\pi$.
+\paragraph{Method.} A request first collects a pending match $\pi(u)$ if one exists. Otherwise Algorithms~\ref{alg:matchmaking} and~\ref{alg:repair} run. A new arrival \emph{scans} at most $L = 8$ entries from the head of its queue (\texttt{MATCH\_SCAN\_LIMIT}). Stale entries (no live state) and the user's own old entries are dropped; incompatible candidates (same college in \textsf{CC}, or blocked) are set aside and pushed back to the head in their original order, so arrival order is kept. The first compatible candidate is taken with an \emph{exclusive claim}: one Redis transaction reads $\sigma(v)$ and overwrites it with a \texttt{claimed} marker that lives 10\,s. Only the request that read the live state may pair $v$; any other claimer, and $v$'s own poll, see the marker and back off. A user who is already waiting runs a \emph{repair} step: it peeks at the first $L+1$ entries and claims the first compatible user \emph{ahead} of itself. Two users that enqueued at the same moment, each seeing an empty queue, are therefore paired at the next poll.
 
-\begin{proposition}[Admissibility]
-\label{prop:admissible}
-Every pair returned by \textup{\textsc{FindMatch}} in mode $m$ satisfies $A_m$.
-\end{proposition}
-\begin{proof}
-A pair $(u, v)$ is formed only after $v$ has been popped from $Q_{k_m(u)}$ and its state satisfies $\sigma(v).\textit{queue} = k_m(u)$. For \textsf{SC} and \textsf{SW} the key embeds $\nu(C)$ or $\nu(W)$, so key equality gives the required equality in~\eqref{eq:admissible}. For \textsf{CC} the candidate is explicitly rejected and re-queued when $\sigma(v).\textit{college} = C_u$. Finally $v = u$ is rejected before any pairing.
-\end{proof}
+\begin{algorithm}[htbp]
+\caption{Matchmaking: bounded scan and exclusive claim}
+\label{alg:matchmaking}
+\footnotesize
+\begin{algorithmic}[1]
+\Procedure{FindMatch}{$u, m$} \Comment{called when $\pi(u) = \bot$}
+    \State $k \gets k_m(u)$; \ $s \gets$ GET $\sigma(u)$
+    \If{$s$ is \texttt{claimed}} \Return $\bot$ \Comment{another request is pairing $u$} \EndIf
+    \If{$s \neq \bot \land s.\textit{queue} = k$} \Comment{already waiting}
+        \State SET $\sigma(u)$ EX 20; EXPIRE $Q_k$ 20; \Return \Call{Repair}{$u, k$}
+    \EndIf
+    \If{$s \neq \bot$} remove $u$ from its old queue \EndIf
+    \State $S \gets [\,]$
+    \For{$i \gets 1$ \textbf{to} $L$}
+        \State $v \gets$ LPOP $Q_k$; \textbf{if} $v = \bot$ \textbf{then break}
+        \State $s_v \gets$ GET $\sigma(v)$
+        \If{$v = u \lor s_v = \bot \lor s_v$ is \texttt{claimed} $\lor\ s_v.\textit{queue} \neq k$} \textbf{continue} \Comment{drop} \EndIf
+        \If{$\lnot\,$\Call{Compatible}{$u, v$}} append $v$ to $S$; \textbf{continue} \EndIf
+        \If{\Call{Claim}{$v$} $\neq \bot$}
+            \State LPUSH $Q_k$ reversed($S$); \Return \Call{Pair}{$u, v$} \Comment{$u$ is the initiator}
+        \EndIf
+    \EndFor
+    \State LPUSH $Q_k$ reversed($S$) \Comment{skipped users keep their place}
+    \State SET $\sigma(u)$ EX 20; RPUSH $Q_k$ $u$; \Return $\bot$
+\EndProcedure
+\Statex
+\Function{Claim}{$v$} \Comment{atomic: MULTI; GET $\sigma(v)$; SET $\sigma(v)$ \texttt{claimed} XX EX 10; EXEC}
+    \State \Return the state read, or $\bot$ if it was absent or already \texttt{claimed}
+\EndFunction
+\Statex
+\Function{Compatible}{$u, v$}
+    \State \Return $\lnot(m = \textsf{CC} \land \sigma(v).\textit{college} = C_u) \land \lnot\,$\Call{BlockedCached}{$u, v$}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
 
-\begin{proposition}[Exclusivity of a queue entry]
-\label{prop:exclusive}
-Each queue entry is returned to at most one \textup{\textsc{FindMatch}} call, including when two API instances run concurrently.
-\end{proposition}
-\begin{proof}
-Entries leave a list only through \texttt{LPOP} or \texttt{LREM}. Redis executes each command atomically, and \texttt{LPOP} removes and returns the head element in one step~\cite{redisLPOP}, so two concurrent callers can never both receive the same entry.
-\end{proof}
+\begin{algorithm}[htbp]
+\caption{Matchmaking: repair step for waiting users, and pairing}
+\label{alg:repair}
+\footnotesize
+\begin{algorithmic}[1]
+\Function{Repair}{$u, k$}
+    \State $E \gets$ LRANGE $Q_k$ $0$ $L$ \Comment{peek $L+1$ entries}
+    \If{$u \notin E$} \textbf{if} $|E| \le L$ \textbf{then} RPUSH $Q_k$ $u$; \Return $\bot$ \EndIf
+    \ForAll{$v$ ahead of $u$ in $E$ that is live, unclaimed and \Call{Compatible}{$u, v$}}
+        \State \textbf{if} \Call{Claim}{$u$} $= \bot$ \textbf{then return} $\bot$ \Comment{$u$ was just taken}
+        \State \textbf{if} \Call{Claim}{$v$} $= \bot$ \textbf{then} restore $\sigma(u)$; \Return $\bot$
+        \State LREM $Q_k$ $u$; LREM $Q_k$ $v$; \Return \Call{Pair}{$u, v$}
+    \EndFor
+    \State \Return $\bot$
+\EndFunction
+\Statex
+\Function{Pair}{$u, v$}
+    \State $\textit{id} \gets \texttt{call\_}\|\text{12 hex digits}$; insert $(\textit{id}, [u,v], m, \texttt{matched})$ into \texttt{call\_history}
+    \State SET $\pi(v) \gets (u, \textit{id}, \textit{initiator} = \textsf{false})$ EX 30; DEL $\sigma(u), \sigma(v)$
+    \State emit \texttt{match\_found} to $v$'s Socket.IO room \Comment{polling remains the fallback}
+    \State \Return $(v, \textit{id}, \textit{initiator} = \textsf{true})$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
 
-Proposition~\ref{prop:exclusive} is a property of entries, not of users. A user can hold two entries if its $\sigma$ expired while its entry stayed in the list and it then polled again. Sequentially this is harmless: the matcher deletes $\sigma(v)$ before pairing, and a later pop of the second entry finds no state and discards it. Two \emph{concurrent} requesters that pop both entries of the same user could, however, both read $\sigma(v)$ before either deletes it. The code does not exclude this interleaving.
-
-For the cross-college queue we use two assumptions:
+\paragraph{Why the requirements hold.}
 \begin{itemize}[leftmargin=*]
-    \item \textbf{(A1) Sequential processing.} \textup{\textsc{FindMatch}} calls on a queue do not interleave.
-    \item \textbf{(A2) No stale entries.} Every entry in $Q_k$ belongs to a user whose $\sigma$ is live and names $k$.
+    \item \textbf{R1.} \textsc{Pair} is reached only after \textsc{Compatible} and a live state whose queue is $k$. The key embeds $\nu(C)$ or $\nu(W)$ for \textsf{SC} and \textsf{SW}, and \textsc{Compatible} tests the \textsf{CC} inequality and $B$; $v = u$ is dropped.
+    \item \textbf{R2.} Every path to \textsc{Pair} first claims each partner that may be visible to others. Redis executes a \texttt{MULTI}/\texttt{EXEC} block without interleaving, so of two concurrent claims on $\sigma(v)$ exactly one reads the live state. A claimed user's own poll returns $\bot$ and waits for $\pi$. Duplicate list entries are harmless because pairing depends on the claim, not on the entry. A new arrival is not yet visible in any queue, so nobody else can pair it.
+    \item \textbf{R3.} If $u$ and $v$ both wait with $u$ ahead, then $v$'s repair finds $u$ in the first $L+1$ entries (or a new arrival pairs one of them). Repair only looks \emph{ahead}, so two waiting users never try to claim each other at once.
+    \item \textbf{R4.} A request issues at most $L$ pops and state reads, one claim per candidate tried, and one push; repair reads $L+1$ entries. The cost is $O(L)$ commands for a fixed $L$. \texttt{LREM}, which is linear in the list length, runs only on pairing in repair, on a mode change, cancel or block.
 \end{itemize}
+In \textsf{CC} mode the users left waiting after a series of arrivals belong to a single college whenever the scan reaches past all incompatible entries; Chapter~\ref{Chapter5} checks this invariant in every benchmark run and in a 40-user concurrent test against real Redis.
 
-\begin{proposition}[Single-college invariant]
-\label{prop:single-college}
-Under (A1) and (A2), after every \textup{\textsc{FindMatch}} call all users waiting in $Q_{\texttt{global}}$ belong to the same college.
-\end{proposition}
-\begin{proof}
-By induction on the number of calls. Initially the queue is empty. Suppose that before a call by $u$ all waiting users belong to college $X$. If the queue is empty, $u$ is appended and the queue holds one college. Otherwise the head $v$ (college $X$) is popped. By (A2) it has a live state. If $C_u = X$, $v$ is pushed back to the tail and $u$ is appended, so all entries are still of college $X$. If $C_u \neq X$, $u$ and $v$ are paired and the remaining entries are a subset of the old ones. A user who is already waiting only refreshes its state, which does not change the list.
-\end{proof}
+\paragraph{Call admission.} Pairing alone does not allow two users to exchange media. A message of call \textit{id} from $u$ to $v$ is relayed only if
+\begin{equation}
+\mathrm{Admit}(u, v, \textit{id}) \iff u \neq v \ \land\ \{u, v\} \subseteq \mathrm{participants}(\textit{id}) \ \land\ B_{uv} = 0 .
+\label{eq:admit}
+\end{equation}
+The check runs on the call-session endpoint, on \texttt{call\_ready}, and on every \texttt{offer}, \texttt{answer}, \texttt{ice\_candidate}, \texttt{screen\_share} and \texttt{chat\_message} relay.
 
-\begin{corollary}[Head inspection suffices]
-Under (A1) and (A2), if the head of $Q_{\texttt{global}}$ has the requester's college, then no admissible \textsf{CC} partner is waiting. Inspecting only the head therefore never misses a cross-college match, and each call uses a constant number of Redis commands.
-\end{corollary}
-
-\begin{remark}[Liveness without (A2)]
-\label{rem:stale}
-Stale entries arise when a client stops polling without calling \texttt{/api/match/cancel}. The client does exactly this when its 60\,s wait expires: it stops polling but sends no cancel. Its entry and state then stay valid for up to 90\,s, during which it can be matched although nobody is waiting, so its partner's call never connects. Once the state expires, the entry is stale. A stale head breaks Proposition~\ref{prop:single-college}. Consider $Q = [x_A, y_A]$, where $x$'s state has expired, and let $z_B$ arrive. The call pops $x$, discards it and appends $z$, giving $Q = [y_A, z_B]$. Now $y$ and $z$ are admissible partners, but waiting users only refresh, so neither is paired until a third user arrives. The same outcome follows in \textsf{SC} or \textsf{SW} if two requests overlap on an empty queue, since both pop nothing and both append. We reproduced the stale-head and ``ghost match'' cases by calling \textup{\textsc{FindMatch}} directly against the in-memory backend. Chapter~\ref{Chapter6} lists the remedy: cancel on timeout, and pop again after discarding a stale entry.
-\end{remark}
-
-\paragraph{Complexity and time to match.} Each \textup{\textsc{FindMatch}} call issues a bounded number of Redis commands (\texttt{GET}, \texttt{LPOP}, \texttt{SET}, \texttt{RPUSH}, \texttt{EXPIRE}, \texttt{DEL}), each $O(1)$. \texttt{LREM}, which is $O(L)$ in the queue length $L$, is used only when a user switches queue, cancels or blocks someone. A requester that finds an admissible head is paired within its own request. The waiting partner learns of the match within one poll interval (at most 650\,ms plus one request round trip), and it must poll within the 30\,s lifetime of $\pi$.
-
-\paragraph{Safety is enforced at admission.} \textup{\textsc{FindMatch}} does not consult $B$: a blocked pair waiting in the same queue can be paired. Requirement R3 is met one step later. \texttt{GET /api/calls/session/\{id\}} returns HTTP~403 for a blocked pair, and the Socket.IO \texttt{call\_ready} handler returns an error instead of releasing the peers, so no offer is ever exchanged. Blocking also removes both users from all queues and discards their pending matches, so the window is limited to users who were already queued. Filtering blocked candidates inside \textup{\textsc{FindMatch}} is listed as future work in Chapter~\ref{Chapter6}.
-
-%----------------------------------------------------------------------------
 \section{Same-Network Bucketing}
 \label{sec:ch3-network}
 
-The \textsf{SW} mode pairs students who share a physical network, such as the same hostel Wi-Fi, without requesting location or any other browser permission. It combines a server-side bucket computed from the request's source address with an optional client-side fingerprint.
-
-\paragraph{Client fingerprint.} Before polling in \textsf{SW} mode, the browser opens a throw-away \texttt{RTCPeerConnection} with one data channel. This makes the browser gather ICE candidates~\cite{rfc8445} without camera or microphone access. From the candidates (or, at the end of gathering, from the local SDP) it extracts the first private IPv4 /24 prefix (in 10/8, 172.16/12 or 192.168/16) or the first private IPv6 prefix (\texttt{fe80:}, \texttt{fc}, \texttt{fd}; first four groups). It then sends
+The \textsf{SW} mode pairs students on the same physical network, such as one hostel Wi-Fi, without asking for location. The server derives an ordered bucket list from the request's source address $a$: for a public IPv4 address, \texttt{ipv4-host:}$a$, then the /32 and /24 prefixes; for private IPv4, the /24; for IPv6, the /64 and /56 prefixes (and /48 for public addresses). Before polling, the browser may add a fingerprint. It opens a throw-away \texttt{RTCPeerConnection} with one data channel, which gathers ICE candidates without camera or microphone permission, extracts the first private IPv4 /24 or private IPv6 prefix, and sends
 \begin{equation}
-\varphi_u = \mathrm{SHA\text{-}256}\big(\texttt{same-network:} \,\|\, \textit{subnet}_u\big)
+\varphi_u = \mathrm{SHA\text{-}256}\big(\texttt{same-network:} \,\|\, \textit{subnet}_u\big),
 \label{eq:fingerprint}
 \end{equation}
-as a hex string, or nothing if no private prefix appears within 3.5\,s. Hashing means the server never receives the raw private address.
+so the raw private address never leaves the browser. The fingerprint is appended to the list, and $W_u$ is the \emph{first} element. Students behind the same campus NAT share a public address, so in the common case $W_u$ is the shared egress address. Carrier-grade NAT can merge unrelated mobile users (false positives), campuses with several egress addresses split into several buckets (false negatives), and the fingerprint does not change the key in the current version. Because browsers may hide host candidates behind mDNS names~\cite{rfc8828,fablet2021mdns}, keying on the egress address keeps \textsf{SW} working when $\varphi_u$ is absent.
 
-\paragraph{Server bucket list.} Let $a$ be the request's source IP: the first \texttt{X-Forwarded-For} hop when proxy headers are trusted, otherwise the socket peer. The server builds an ordered list
-\begin{equation}
-\begin{aligned}
-L(a, \varphi) &= \mathrm{dedup}\big(L_0(a) \,\|\, F(\varphi)\big), \qquad W_u = L(a,\varphi)[0],\\
-F(\varphi) &= \begin{cases} [\,\texttt{fingerprint:}\varphi\,] & \varphi \neq \bot,\\ [\,] & \varphi = \bot,\end{cases}
-\end{aligned}
-\label{eq:bucket-list}
-\end{equation}
-where the address-derived prefix list $L_0(a)$ is given in Table~\ref{tab:buckets}.
-
-\begin{table}[htbp]
-\centering
-\caption{Address-derived bucket list $L_0(a)$ used for same-network matching.}
-\label{tab:buckets}
-\small
-\begin{tabular}{@{}ll@{}}
-\toprule
-\textbf{Source address $a$} & \textbf{$L_0(a)$, in order} \\
-\midrule
-Public IPv4 & \texttt{ipv4-host:}$a$, \ \texttt{ipv4:}$a/32$, \ \texttt{ipv4:}$a/24$ \\
-Private or loopback IPv4 & \texttt{ipv4:}$a/24$ \\
-Private, link-local or loopback IPv6 & \texttt{ipv6:}$a/64$, \ \texttt{ipv6:}$a/56$ \\
-Public IPv6 & \texttt{ipv6:}$a/64$, \ \texttt{ipv6:}$a/56$, \ \texttt{ipv6:}$a/48$ \\
-Not parseable & \texttt{ip:}$a$ \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-A deployment can enable a manual override (\texttt{ALLOW\_WIFI\_IDENTIFIER\_OVERRIDE}, off by default) that replaces the list with \texttt{custom:}\textit{identifier}.
-
-\paragraph{Interpretation.} Students behind the same campus NAT present the same public IPv4 address, so in the common case $W_u$ is the shared egress address and \textsf{SW} pairs exactly the users of one NAT. The design has three limitations:
-\begin{itemize}[leftmargin=*]
-    \item Carrier-grade NAT can place unrelated mobile users behind one address (a false positive).
-    \item Large campuses with several egress addresses split one network into several buckets (a false negative).
-    \item Because $W_u$ is the \emph{first} element of $L$ and the fingerprint is appended last, $\varphi_u$ is computed and transmitted but does not affect the queue key in the current implementation.
-\end{itemize}
-The last point is also robust to a known browser behaviour. Without media permission, browsers may hide host candidates behind mDNS names~\cite{rfc8828,fablet2021mdns}, in which case $\varphi_u = \bot$. Bucketing on the egress address keeps working in that case.
-
-%----------------------------------------------------------------------------
 \section{System Architecture}
 \label{sec:ch3-arch}
 
-Figure~\ref{fig:architecture} shows the deployed architecture. The browser application is a React~18 single-page application served as a static site (\texttt{rubaru-web} on Render). The backend is a single ASGI application: a \texttt{python-socketio} \texttt{ASGIApp} wraps the FastAPI application, so one uvicorn process serves both the 33 REST routes and the 13 Socket.IO events. Render runs two instances of this service (\texttt{rubaru-api}).
-
-Shared state lives in two stores. MongoDB holds durable records in 12 collections. Redis (\texttt{rubaru-cache}) holds the matchmaking queues, queue states, pending matches, call-ready sets, presence, rate-limit counters and the Socket.IO pub/sub channel. Because of that channel, an event emitted on one instance reaches a socket connected to the other~\cite{pythonsocketioManagers}. Media does not pass through the backend: it flows peer to peer, through a TURN relay, or through the optional Daily.co service.
+Figure~\ref{fig:architecture} shows the deployed system. The React~18 client is served as a static site. The backend is one ASGI application: a python-socketio \texttt{ASGIApp} wraps FastAPI, so one uvicorn process serves the 34 REST routes and the Socket.IO events, and Render runs two instances. MongoDB holds durable records in 13 collections. Redis holds the queues, queue states, pending matches, readiness sets, presence, rate-limit counters, the Socket.IO channel through which an event emitted on one instance reaches a socket on the other~\cite{pythonsocketioManagers}, and the channel that keeps the block caches consistent. Media never passes through the backend.
 
 \begin{figure}[htbp]
 \centering
@@ -257,49 +179,34 @@ Shared state lives in two stores. MongoDB holds durable records in 12 collection
     box/.style={draw, rounded corners=2pt, align=center, fill=white, inner sep=4pt},
     client/.style={box, fill=blue!6, text width=3.5cm},
     svc/.style={box, fill=orange!8, text width=5.0cm},
-    store/.style={draw, cylinder, shape border rotate=90, aspect=0.18, align=center, fill=green!6, text width=3.3cm, inner sep=3pt},
+    store/.style={draw, cylinder, shape border rotate=90, aspect=0.15, align=center, fill=green!6, text width=3.7cm, inner sep=5pt, minimum height=2.0cm},
     ext/.style={box, fill=gray!10, text width=2.4cm, font=\scriptsize},
     arr/.style={-{Stealth[length=2mm]}, thick},
     darr/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick},
     lab/.style={font=\scriptsize, fill=white, inner sep=1pt},
 ]
-% API service (two inner boxes inside one container)
-\node[svc] (rest) at (7.2, 0.9) {\textbf{FastAPI}: 33 REST routes\\auth, matching, calls, safety,\\friends, history, AI, health};
-\node[svc] (sock) at (7.2,-1.0) {\textbf{python-socketio}: 13 events\\registration, signalling, chat};
+\node[svc] (rest) at (7.2, 0.9) {\textbf{FastAPI}: 34 REST routes\\auth, matching, calls, safety,\\friends, history, study, health};
+\node[svc] (sock) at (7.2,-1.0) {\textbf{python-socketio}: 13 events\\registration, signalling, chat;\\server push of \texttt{match\_found}};
 \begin{scope}[on background layer]
 \node[draw, dashed, rounded corners=3pt, fill=orange!3, inner sep=7pt, fit=(rest)(sock),
       label={[font=\scriptsize\bfseries]above:rubaru-api: one uvicorn ASGI app (2 instances)}] (api) {};
 \end{scope}
-
-% Clients
 \node[client] (A) at (0, 1.6) {\textbf{Browser A}\\React 18 SPA\\\texttt{getUserMedia},\\\texttt{RTCPeerConnection},\\socket.io-client, axios};
 \node[client] (B) at (0,-2.4) {\textbf{Browser B}\\React 18 SPA\\\texttt{getUserMedia},\\\texttt{RTCPeerConnection},\\socket.io-client, axios};
-
-% Static site
-\node[svc, text width=3.4cm] (web) at (0, 4.6) {\textbf{rubaru-web}\\static site\\(React build)};
-
-% Stores
-\node[store] (mongo) at (13.8, 0.9) {\textbf{MongoDB}\\12 collections\\22 indexes (4 TTL)};
-\node[store] (redis) at (13.8,-1.9) {\textbf{Redis}\\(rubaru-cache)\\queues, match state,\\presence, rate limits,\\Socket.IO pub/sub};
-
-% Clients <-> API
+\node[svc, text width=3.4cm] (web) at (0, 4.6) {\textbf{rubaru-web}\\static site (React build)};
+\node[store] (mongo) at (13.8, 0.9) {\textbf{MongoDB}\\13 collections\\25 indexes (5 TTL)};
+\node[store] (redis) at (13.8,-1.9) {\textbf{Redis}\\queues, claims, pending\\matches, presence, rate\\limits, Socket.IO and\\block-cache pub/sub};
 \draw[darr] (A.east) -- node[lab, above, text width=2.2cm, align=center, pos=0.45]{HTTPS (REST)\\WSS (Socket.IO)} (A.east -| api.west);
 \draw[darr] (B.east) -- node[lab, above, text width=2.2cm, align=center, pos=0.45]{HTTPS (REST)\\WSS (Socket.IO)} (B.east -| api.west);
 \draw[arr] (web.south) -- node[lab, right]{HTTPS: SPA bundle} (A.north);
-
-% API <-> stores
 \draw[darr] (mongo.west -| api.east) -- node[lab, above]{Motor} (mongo.west);
 \draw[darr] (redis.west -| api.east) -- node[lab, above]{redis-py} (redis.west);
-
-% External services
-\node[ext] (stun)    at (-1.45,-6.3) {\textbf{STUN}\\Google, port 19302};
+\node[ext] (stun)    at (-1.45,-6.3) {\textbf{STUN}\\public servers};
 \node[ext] (turn)    at ( 1.55,-6.3) {\textbf{TURN relay}\\Metered or static};
 \node[ext] (daily)   at ( 4.75,-6.3) {\textbf{Daily.co}\\optional managed SFU};
 \node[ext] (resend)  at ( 8.0,-6.3) {\textbf{Resend}\\OTP e-mail};
 \node[ext] (llm)     at (11.2,-6.3) {\textbf{LLM API}\\optional ice-breakers};
 \node[ext] (metered) at (14.4,-6.3) {\textbf{Metered API}\\TURN credentials};
-
-% API -> external (bus)
 \coordinate (bus) at ($(api.south)+(1.2,-1.7)$);
 \draw[thick] ($(api.south)+(1.2,0)$) -- (bus);
 \draw[arr] (bus) -| (resend.north);
@@ -307,8 +214,6 @@ Shared state lives in two stores. MongoDB holds durable records in 12 collection
 \draw[arr] (bus) -| (metered.north);
 \coordinate (d1) at ($(api.south)+(-1.2,0)$);
 \draw[arr] (d1) -- node[lab, right, pos=0.55]{rooms, tokens} (d1 |- daily.north);
-
-% Media paths
 \draw[{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}, very thick, blue!60!black, dash pattern=on 5pt off 2pt]
     (A.south) -- node[lab, text width=2.3cm, align=center]{SRTP media\\P2P or via TURN} (B.north);
 \coordinate (b1) at ($(B.south)+(-1.2,0)$);
@@ -317,28 +222,21 @@ Shared state lives in two stores. MongoDB holds durable records in 12 collection
 \draw[darr, dotted, very thick] (b2) -- node[lab, right, pos=0.4]{relay} (b2 |- turn.north);
 \draw[darr, dotted, very thick] ($(B.south)+(1.6,0)$) -- node[lab, sloped, above, pos=0.5]{fallback media} (daily.north west);
 \end{tikzpicture}}
-\caption{Deployed architecture of Rubaru. Solid arrows are control traffic, the thick dashed arrow is the media path, and dotted arrows are browser-side media infrastructure (shown for Browser~B only; Browser~A is symmetric).}
+\caption{Deployed architecture. Solid arrows carry control traffic, the thick dashed arrow is the media path, and dotted arrows are browser-side media infrastructure (drawn for Browser~B; Browser~A is symmetric).}
 \label{fig:architecture}
 \end{figure}
 
-\paragraph{Call-provider selection.} For every call, \texttt{GET /api/calls/session/\{id\}} returns the provider and the ICE configuration. If Daily is fully configured, \textsf{CC} and friend calls use Daily as the primary provider. Otherwise, and always for \textsf{SC} and \textsf{SW}, calls use native WebRTC, and in \textsf{SC} and \textsf{SW} Daily serves as the last fallback when it is configured. The ICE servers are the configured STUN URLs (by default Google's public servers on port 19302) followed by TURN credentials. TURN credentials come from the Metered API when a key is configured, cached for one hour, and otherwise from static \texttt{TURN\_URL}, username and credential settings.
+\paragraph{Call-provider selection.} For each call, \texttt{GET /api/calls/session/\{id\}} returns the provider and the ICE configuration. Native WebRTC is the default; if Daily is fully configured, cross-college and friend calls use it as the primary provider, and same-college and same-network calls use it as the last fallback. The ICE servers are the configured STUN URLs followed by TURN credentials, fetched from the Metered API (cached for one hour) or taken from static settings. Since the ICE configuration contains relay credentials, \texttt{/api/rtc-config} requires a signed-in user.
 
-%----------------------------------------------------------------------------
 \section{Call Signalling and Connection Recovery}
 \label{sec:ch3-signaling}
 
-Figure~\ref{fig:signaling} traces a complete \textsf{SC} call between two users. The protocol has four phases:
-\begin{enumerate}[leftmargin=*]
-    \item \textbf{Matchmaking over REST polling.} The second arrival pairs and becomes the initiator; the first learns of the match at its next poll.
-    \item \textbf{Session fetch and socket registration.} These run in parallel. Each browser opens a per-call Socket.IO connection over WebSocket and authenticates it with \texttt{register\_user}, while fetching the call session and ICE configuration over REST.
-    \item \textbf{Readiness barrier.} Each side emits \texttt{call\_ready}. The server records it in the Redis set \texttt{call:ready:<id>} (30\,s TTL) and, once both participants are present and Eq.~\eqref{eq:admit} holds, emits \texttt{call\_ready} to both. The barrier ensures the initiator never sends an offer to a peer whose socket is not yet registered.
-    \item \textbf{Offer/answer and trickle ICE.} The initiator sends an offer, the answerer replies, and both relay ICE candidates through the server as they are gathered~\cite{rfc8838}. Each relayed message carries the call id; the server re-checks $B$ before relaying, and the receiver ignores messages from any other peer or call.
-\end{enumerate}
+Figure~\ref{fig:signaling} traces one call. A waiting user A is paired by the arrival of B, which becomes the initiator; the server pushes \texttt{match\_found} to A, whose client collects the pending match at once instead of at its next 650\,ms poll. Both browsers then fetch the call session and authenticate a per-call Socket.IO connection with \texttt{register\_user}. Each emits \texttt{call\_ready}; the server records it in the Redis set \texttt{call:ready:<id>} and, once both participants are present and Eq.~\eqref{eq:admit} holds, releases both and stamps the call's start time. This barrier ensures the initiator never sends an offer to a peer whose socket is not yet registered. The offer, answer and trickled ICE candidates~\cite{rfc8838} are then relayed, each checked by Eq.~\eqref{eq:admit}. \texttt{end\_call} is accepted only from a participant; the server computes the duration from the recorded start and notifies the other participant.
 
 \begin{figure}[htbp]
 \centering
 \resizebox{\linewidth}{!}{%
-\begin{tikzpicture}[
+\begin{tikzpicture}[yscale=0.9,
     font=\footnotesize,
     actor/.style={draw, rounded corners=2pt, fill=gray!12, minimum width=3.8cm, minimum height=0.9cm, align=center, font=\small},
     msg/.style={-{Stealth[length=2mm]}, thick},
@@ -349,288 +247,82 @@ Figure~\ref{fig:signaling} traces a complete \textsf{SC} call between two users.
 \node[actor] (S) at (6.5,0) {\textbf{Rubaru server}\\FastAPI, Socket.IO, Redis};
 \node[actor] (B) at (13,0) {\textbf{Browser B}\\arrives second; initiator};
 \foreach \x in {0,6.5,13} \draw[gray, densely dotted, thick] (\x,-0.5) -- (\x,-11.3);
-
-% Phase 1: matchmaking
 \draw[msg] (0,-1.0) -- node[lbl]{\texttt{POST /api/match/find}} (6.5,-1.0);
-\draw[rep] (6.5,-1.6) -- node[lbl]{\texttt{waiting} \;(LPOP $=\bot$; RPUSH A)} (0,-1.6);
+\draw[rep] (6.5,-1.6) -- node[lbl]{\texttt{waiting} \;(scan empty; RPUSH A)} (0,-1.6);
 \draw[msg] (13,-2.3) -- node[lbl]{\texttt{POST /api/match/find}} (6.5,-2.3);
-\draw[rep] (6.5,-2.9) -- node[lbl]{\texttt{matched}, initiator \;(LPOP A; SET $\pi(A)$)} (13,-2.9);
-\draw[msg] (0,-3.6) -- node[lbl]{next poll ($\le$ 650\,ms)} (6.5,-3.6);
-\draw[rep] (6.5,-4.2) -- node[lbl]{\texttt{matched}, answerer \;(GET+DEL $\pi(A)$)} (0,-4.2);
-
-% Phase 2: session and registration
-\draw[msg] (0,-4.95) -- node[lbl]{session GET $\parallel$ \texttt{register\_user}} (6.5,-4.95);
-\draw[msg] (13,-4.95) -- node[lbl]{session GET $\parallel$ \texttt{register\_user}} (6.5,-4.95);
-
-% Phase 3: readiness barrier
-\draw[msg] (0,-5.7) -- node[lbl]{\texttt{call\_ready}} (6.5,-5.7);
-\draw[msg] (13,-5.7) -- node[lbl]{\texttt{call\_ready}} (6.5,-5.7);
-\draw[rep] (6.5,-6.4) -- node[lbl]{\texttt{call\_ready} (both ready, $B_{AB}=0$)} (0,-6.4);
-\draw[rep] (6.5,-6.4) -- node[lbl]{\texttt{call\_ready}} (13,-6.4);
-
-% Phase 4: offer / answer / ICE
+\draw[rep] (6.5,-2.9) -- node[lbl]{\texttt{matched}, initiator \;(LPOP A; claim; SET $\pi(A)$)} (13,-2.9);
+\draw[rep] (6.5,-3.4) -- node[lbl]{\texttt{match\_found} (push)} (0,-3.4);
+\draw[msg] (0,-3.95) -- node[lbl]{immediate poll} (6.5,-3.95);
+\draw[rep] (6.5,-4.45) -- node[lbl]{\texttt{matched}, answerer \;(GET+DEL $\pi(A)$)} (0,-4.45);
+\draw[msg] (0,-5.1) -- node[lbl]{session GET $\parallel$ \texttt{register\_user}} (6.5,-5.1);
+\draw[msg] (13,-5.1) -- node[lbl]{session GET $\parallel$ \texttt{register\_user}} (6.5,-5.1);
+\draw[msg] (0,-5.8) -- node[lbl]{\texttt{call\_ready}} (6.5,-5.8);
+\draw[msg] (13,-5.8) -- node[lbl]{\texttt{call\_ready}} (6.5,-5.8);
+\draw[rep] (6.5,-6.45) -- node[lbl]{\texttt{call\_ready} (both ready, Admit)} (0,-6.45);
+\draw[rep] (6.5,-6.45) -- node[lbl]{\texttt{call\_ready}} (13,-6.45);
 \draw[msg] (13,-7.15) -- node[lbl]{\texttt{offer} (SDP)} (6.5,-7.15);
 \draw[msg] (6.5,-7.15) -- node[lbl]{\texttt{offer} (relayed)} (0,-7.15);
 \draw[msg] (0,-7.9) -- node[lbl]{\texttt{answer} (SDP)} (6.5,-7.9);
 \draw[msg] (6.5,-7.9) -- node[lbl]{\texttt{answer} (relayed)} (13,-7.9);
 \draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick] (0,-8.65) -- node[lbl]{\texttt{ice\_candidate} (trickle)} (6.5,-8.65);
 \draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick] (6.5,-8.65) -- node[lbl]{\texttt{ice\_candidate} (trickle)} (13,-8.65);
-
-% Media
 \draw[{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}, very thick, blue!60!black, dash pattern=on 5pt off 2pt]
     (0,-9.6) -- node[fill=white, font=\footnotesize, inner sep=2pt]{SRTP media: direct P2P, or via TURN relay} (13,-9.6);
-
-% Teardown
 \draw[msg] (0,-10.5) -- node[lbl]{\texttt{end\_call}} (6.5,-10.5);
-\draw[rep] (6.5,-10.5) -- node[lbl]{\texttt{call\_ended}} (13,-10.5);
+\draw[rep] (6.5,-10.5) -- node[lbl]{\texttt{call\_ended} (server-side duration)} (13,-10.5);
 \end{tikzpicture}}
-\caption{Signalling sequence for one call. Solid arrows are requests or emitted events; dashed arrows are responses or server-originated events. Redis operations are shown in parentheses.}
+\caption{Signalling sequence for one call. Solid arrows are requests or client events; dashed arrows are responses or server-originated events. Every relayed message is checked against Eq.~\eqref{eq:admit}.}
 \label{fig:signaling}
 \end{figure}
 
-\paragraph{Media configuration.} Each peer connection uses \texttt{bundlePolicy = max-bundle}, \texttt{rtcpMuxPolicy = require} and an ICE candidate pool of 10. It starts with \texttt{iceTransportPolicy = all}, so host, server-reflexive and relay candidates are all considered and a direct path is preferred when one exists. After the local tracks are added, the video sender is capped at 1.5\,Mbit/s with \texttt{degradationPreference = balanced}.
-
-\paragraph{Recovery ladder.} Restrictive campus networks can block every direct path, and a call that silently stays at ``Negotiating video\ldots'' is the most common failure seen by users. Each client therefore runs the escalation ladder in Figure~\ref{fig:ladder} and Algorithm~\ref{alg:ladder}. Three events trigger recovery:
-\begin{itemize}[leftmargin=*]
-    \item \texttt{connectionState} becomes \texttt{failed};
-    \item \texttt{iceConnectionState} becomes \texttt{failed};
-    \item no remote video arrives within 12\,s (the watchdog).
-\end{itemize}
-The initiator escalates at once. The answerer waits 5\,s and escalates only if the connection is still not connected, which gives the initiator time to carry out an ICE restart that would repair both sides.
-
-\begin{figure}[htbp]
-\centering
-\resizebox{\linewidth}{!}{%
-\begin{tikzpicture}[
-    font=\footnotesize,
-    node distance=9mm,
-    tier/.style={draw, rounded corners=3pt, text width=6.4cm, align=left, inner sep=5pt, fill=blue!5},
-    endst/.style={draw, rounded corners=3pt, text width=6.4cm, align=left, inner sep=5pt, fill=red!6},
-    note/.style={font=\scriptsize, align=left},
-    arr/.style={-{Stealth[length=2mm]}, thick},
-]
-\node[tier] (t1) {\textbf{Tier 1 -- STUN-first P2P.} \texttt{iceTransportPolicy = all}; host, server-reflexive and relay candidates; direct path preferred.};
-\node[tier, below=of t1] (t2) {\textbf{Tier 2 -- ICE restart} (initiator only). \texttt{createOffer(\{iceRestart: true\})} on the same connection, at most once per peer-connection build.};
-\node[tier, below=of t2] (t3) {\textbf{Tier 3 -- TURN-only rebuild} (if TURN is configured). \texttt{forceRelay} $\leftarrow$ true; new connection with \texttt{iceTransportPolicy = relay}; the initiator re-offers at once.};
-\node[tier, below=of t3] (t4) {\textbf{Tier 4 -- Daily fallback} (if Daily is configured and mode $\in\{\textsf{SC},\textsf{SW}\}$). Session re-fetched with \texttt{provider=daily}.};
-\node[endst, below=of t4] (fail) {\textbf{Stop.} ``Could not build a stable route to this peer. Skip to the next match or try again.''};
-
-\draw[arr] (t1) -- node[right, note]{failure trigger} (t2);
-\draw[arr] (t2) -- node[right, note]{still failing} (t3);
-\draw[arr] (t3) -- node[right, note]{still failing (after one more Tier 2 restart)} (t4);
-\draw[arr] (t4) -- node[right, note]{Daily unavailable} (fail);
-
-% Shortcuts
-\draw[arr, dashed] (t1.west) -- ++(-0.6,0) |- node[pos=0.25, left, note, text width=1.9cm, align=right]{answerer: wait 5\,s, then skip Tier~2} (t3.west);
-\draw[arr, dashed] (t2.east) -- ++(3.6,0) |- node[pos=0.25, right, note, text width=1.6cm]{no TURN configured} ([yshift=-3pt]t4.east);
-\draw[arr, dashed] (t1.east) -- ++(5.6,0) |- node[pos=0.2, right, note, text width=1.8cm]{12\,s watchdog with Daily available} ([yshift=4pt]t4.east);
-\end{tikzpicture}}
-\caption{Four-tier connection recovery ladder run by each client. Solid arrows are the initiator's path; dashed arrows are shortcuts.}
-\label{fig:ladder}
-\end{figure}
-
-\begin{proposition}[Bounded escalation]
-\label{prop:bounded}
-Within one call, a client performs at most two ICE restarts, at most one relay rebuild and at most one provider switch, so the ladder reaches a terminal state after at most four escalations.
-\end{proposition}
-\begin{proof}
-The flags \texttt{forceRelay} and \texttt{providerOverride} only ever change from their initial value to \texttt{true} and \texttt{daily} respectively, and are reset only when a new call starts. The restart flag is cleared only when the peer connection is rebuilt, and a rebuild happens only on the single change of one of those two flags. Tier~2 can therefore run once on the original connection and once on the relay connection. Tier~3 and Tier~4 run at most once each, because their guards test the monotone flags. When all guards are false, \textup{\textsc{Escalate}} only sets the error message, so further triggers change no state.
-\end{proof}
-
-%----------------------------------------------------------------------------
-\section{Core Algorithms}
-\label{sec:ch3-algorithms}
-
-This section gives the four core procedures as pseudocode. Redis commands are written in capitals; $\bot$ denotes a missing value.
-
-\begin{algorithm}[htbp]
-\caption{Atomic Redis FIFO matchmaking (\texttt{POST /api/match/find})}
-\label{alg:matchmaking}
-\small
+\begin{algorithm}[tbp]
+\caption{Asynchronous ICE candidate buffering (client)}
+\label{alg:icebuffer}
+\footnotesize
 \begin{algorithmic}[1]
-\Procedure{FindMatchEndpoint}{$u, m$}
-    \State \Call{EnforceRateLimit}{\texttt{match\_find}: 240 per 60\,s}
-    \State $W \gets$ \Call{SameNetworkBucket}{request, $\varphi$} \textbf{if} $m = \textsf{SW}$ \textbf{else} $\varepsilon$
-    \State $p \gets$ GET $\pi(u)$; \textbf{if} $p \neq \bot$ \textbf{then} DEL $\pi(u)$ \Comment{made by another user}
-    \If{$p = \bot$} \State $p \gets$ \Call{FindMatch}{$u, m, C_u, W$} \EndIf
-    \State \Return \textbf{if} $p = \bot$ \textbf{then} \textup{\textsc{Waiting}} \textbf{else} \textup{\textsc{Matched}}$(p)$
+\State $\mathcal{P} \gets [\,]$ \Comment{pending remote candidates; reset when $pc$ is rebuilt}
+\Procedure{OnRemoteCandidate}{$\mu$}
+    \If{$\mu.\textit{from} \neq \textit{peer} \lor \mu.\textit{callId} \neq \textit{callId}$} \Return \EndIf
+    \If{$pc.\textit{remoteDescription} = \bot$} append $\mu.\textit{candidate}$ to $\mathcal{P}$; \Return \EndIf
+    \State \textbf{try} \textbf{await} $pc$.\texttt{addIceCandidate}($\mu.\textit{candidate}$) \textbf{catch} log
 \EndProcedure
-\Statex
-\Procedure{FindMatch}{$u, m, c, w$}
-    \State $k \gets k_m(u)$ \Comment{Eq.~\eqref{eq:queue-key}}
-    \State $s \gets$ GET $\sigma(u)$
-    \If{$s \neq \bot \land s.\textit{queue} = k$}
-        \State SET $\sigma(u)$ EX 90; EXPIRE $Q_k$ 90 \Comment{already waiting: refresh only}
-        \State \Return $\bot$
-    \ElsIf{$s \neq \bot$}
-        \State LREM $Q_{s.\textit{queue}}$ $u$; DEL $\sigma(u)$ \Comment{user changed mode or bucket}
-    \EndIf
-    \State $v \gets$ LPOP $Q_k$ \Comment{atomic: one caller per entry}
-    \If{$v = \bot$} \State \Call{Enqueue}{$u, k$}; \Return $\bot$ \EndIf
-    \State $s_v \gets$ GET $\sigma(v)$
-    \If{$v = u \lor s_v = \bot \lor s_v.\textit{queue} \neq k$}
-        \State \Call{Enqueue}{$u, k$}; \Return $\bot$ \Comment{stale entry $v$ is discarded}
-    \EndIf
-    \If{$m = \textsf{CC} \land s_v.\textit{college} = c$}
-        \State RPUSH $Q_k$ $v$ \Comment{same college: rotate $v$ to the tail}
-        \State \Call{Enqueue}{$u, k$}; \Return $\bot$
-    \EndIf
-    \State DEL $\sigma(v)$
-    \State $\textit{id} \gets \texttt{call\_} \| \text{12 hex digits}$; insert $(\textit{id}, [u, v], m)$ into \texttt{call\_history}
-    \State SET $\pi(v) \gets (u, \textit{id}, m, \textit{initiator} = \textsf{false})$ EX 30
-    \State \Return $(v, \textit{id}, m, \textit{initiator} = \textsf{true})$
+\Procedure{OnRemoteDescription}{$\mu$} \Comment{an \texttt{offer} or \texttt{answer}}
+    \State \textbf{await} $pc$.\texttt{setRemoteDescription}($\mu.\textit{sdp}$); \ \textbf{await} \Call{Flush}{\,}
+    \If{$\mu$ is an offer} create, set and emit the \texttt{answer} \EndIf
 \EndProcedure
-\Statex
-\Procedure{Enqueue}{$u, k$} \Comment{$m, c, w$ as in the caller}
-    \State SET $\sigma(u) \gets (k, m, c, w)$ EX 90; RPUSH $Q_k$ $u$; EXPIRE $Q_k$ 90
+\Procedure{Flush}{\,}
+    \State $Q \gets \mathcal{P}$; $\mathcal{P} \gets [\,]$ \Comment{swap before awaiting}
+    \ForAll{$c \in Q$ in arrival order} \textbf{try} \textbf{await} $pc$.\texttt{addIceCandidate}($c$) \textbf{catch} log \EndFor
 \EndProcedure
 \end{algorithmic}
 \end{algorithm}
 
-\begin{algorithm}[htbp]
-\caption{Zero-permission same-network fingerprinting and bucketing}
-\label{alg:fingerprint}
-\small
-\begin{algorithmic}[1]
-\Function{NetworkFingerprint}{\,} \Comment{browser; no camera, microphone or location permission}
-    \State $pc \gets$ new \texttt{RTCPeerConnection}(default STUN servers)
-    \State $pc$.\texttt{createDataChannel}(\texttt{"rubaru-network-probe"}) \Comment{forces ICE gathering}
-    \State $pc$.\texttt{setLocalDescription}($pc$.\texttt{createOffer}()); start a 3.5\,s timer
-    \ForAll{candidate $x$ gathered before the timer fires}
-        \State $s \gets$ \Call{Subnet}{$x.\textit{address}$} $\lor$ \Call{Subnet}{$x.\textit{relatedAddress}$} $\lor$ \Call{Subnet}{$x.\textit{candidate}$}
-        \If{$s \neq \bot$} \State \Return \Call{Finish}{$s$} \EndIf
-    \EndFor
-    \State $s \gets$ \Call{Subnet}{$pc.\textit{localDescription.sdp}$} \Comment{end of gathering or timeout}
-    \State \Return \Call{Finish}{$s$}
-\EndFunction
-\Function{Subnet}{$t$}
-    \ForAll{IPv4 literal $a.b.c.d$ in $t$}
-        \If{$a = 10 \lor (a = 172 \land 16 \le b \le 31) \lor (a = 192 \land b = 168)$} \State \Return ``$a.b.c$'' \EndIf
-    \EndFor
-    \ForAll{IPv6 literal $x$ in $t$}
-        \If{$x$ starts with \texttt{fe80:}, \texttt{fc} or \texttt{fd}} \State \Return first four groups of $x$ \EndIf
-    \EndFor
-    \State \Return $\bot$
-\EndFunction
-\Function{Finish}{$s$}
-    \State close $pc$; \Return \textbf{if} $s = \bot$ \textbf{then} $\bot$ \textbf{else} hex(SHA-256(``\texttt{same-network:}'' $\| s$))
-\EndFunction
-\Statex
-\Function{SameNetworkBucket}{request, $\varphi$} \Comment{server}
-    \State $a \gets$ first \texttt{X-Forwarded-For} hop if proxy headers are trusted, else peer address
-    \State $L \gets L_0(a)$ \Comment{Table~\ref{tab:buckets}}
-    \If{$\varphi \neq \bot$} \State append \texttt{fingerprint:}$\varphi$ to $L$ \EndIf
-    \State \Return $L[0]$ \Comment{$W_u$; the IP-derived bucket}
-\EndFunction
-\end{algorithmic}
-\end{algorithm}
-
-\begin{algorithm}[htbp]
-\caption{Four-tier connection recovery ladder (per client)}
+\begin{algorithm}[tbp]
+\caption{Connection recovery ladder (client)}
 \label{alg:ladder}
-\small
+\footnotesize
 \begin{algorithmic}[1]
 \Procedure{OnFailure}{\textit{trigger}} \Comment{state \texttt{failed}, or 12\,s without remote video}
-    \If{\textit{trigger} = watchdog $\land$ \textit{canFallbackToDaily}}
-        \State \Call{DailyFallback}{\,}; \Return
-    \EndIf
-    \If{\textit{isInitiator}}
-        \State \Call{Escalate}{\,}
-    \Else
-        \State wait 5\,s; \textbf{if} not connected \textbf{then} \Call{Escalate}{\,}
-    \EndIf
+    \If{\textit{trigger} = watchdog $\land$ \textit{canFallbackToDaily}} \Call{DailyFallback}{\,}; \Return \EndIf
+    \If{\textit{isInitiator}} \Call{Escalate}{\,} \Else\ wait 5\,s; \textbf{if} not connected \textbf{then} \Call{Escalate}{\,} \EndIf
 \EndProcedure
-\Statex
 \Procedure{Escalate}{\,}
-    \If{\textit{isInitiator} $\land$ $\lnot$\textit{iceRestartAttempted}} \Comment{Tier 2}
-        \State \textit{iceRestartAttempted} $\gets$ \textsf{true}
-        \State $o \gets pc$.\texttt{createOffer(\{iceRestart: true\})}; $pc$.\texttt{setLocalDescription}($o$)
-        \State emit \texttt{offer}($o$) to the peer; \Return
+    \If{\textit{isInitiator} $\land \lnot$\textit{iceRestartAttempted}} \Comment{Tier 2}
+        \State \textit{iceRestartAttempted} $\gets$ \textsf{true}; create, set and emit an offer with \texttt{iceRestart: true}; \Return
     \EndIf
-    \If{\textit{turnEnabled} $\land$ $\lnot$\textit{forceRelay}} \Comment{Tier 3}
-        \State \textit{forceRelay} $\gets$ \textsf{true} \Comment{rebuilds $pc$ with \texttt{iceTransportPolicy = relay}}
-        \State \Return \Comment{after the rebuild the initiator re-offers immediately}
+    \If{\textit{turnEnabled} $\land \lnot$\textit{forceRelay}} \Comment{Tier 3}
+        \State \textit{forceRelay} $\gets$ \textsf{true}; \Return \Comment{rebuilds $pc$ with \texttt{iceTransportPolicy = relay}}
     \EndIf
-    \If{$\lnot$\Call{DailyFallback}{\,}} \Comment{Tier 4}
-        \State show ``Could not build a stable route\ldots{} Skip to the next match''
-    \EndIf
+    \If{$\lnot$\Call{DailyFallback}{\,}} show ``Could not build a stable route\ldots'' \EndIf \Comment{Tier 4}
 \EndProcedure
-\Statex
 \Function{DailyFallback}{\,}
-    \If{$\lnot$\textit{canFallbackToDaily} $\lor$ \textit{providerOverride} = \texttt{daily}} \State \Return \textsf{false} \EndIf
-    \State \textit{providerOverride} $\gets$ \texttt{daily} \Comment{re-fetch session with \texttt{provider=daily}}
-    \State \Return \textsf{true}
+    \If{$\lnot$\textit{canFallbackToDaily} $\lor$ \textit{providerOverride} = \texttt{daily}} \Return \textsf{false} \EndIf
+    \State \textit{providerOverride} $\gets$ \texttt{daily}; \Return \textsf{true}
 \EndFunction
-\Statex
-\Statex \textit{canFallbackToDaily} $=$ \texttt{daily\_enabled} $\land$ mode $\in \{\textsf{SC}, \textsf{SW}\}$.
 \end{algorithmic}
 \end{algorithm}
 
-\begin{algorithm}[htbp]
-\caption{Asynchronous ICE candidate buffering}
-\label{alg:icebuffer}
-\small
-\begin{algorithmic}[1]
-\State $\mathcal{P} \gets [\,]$ \Comment{pending remote candidates; reset whenever $pc$ is rebuilt}
-\Procedure{OnRemoteCandidate}{$\mu$}
-    \If{$\mu.\textit{from} \neq \textit{peer} \lor \mu.\textit{callId} \neq \textit{callId}$} \State \Return \Comment{drop traffic from other calls} \EndIf
-    \If{$pc.\textit{remoteDescription} = \bot$}
-        \State append $\mu.\textit{candidate}$ to $\mathcal{P}$; \Return \Comment{too early: buffer}
-    \EndIf
-    \State \textbf{try} $pc$.\texttt{addIceCandidate}($\mu.\textit{candidate}$) \textbf{catch} log and continue
-\EndProcedure
-\Statex
-\Procedure{OnRemoteDescription}{$\mu$} \Comment{an \texttt{offer} or \texttt{answer}}
-    \If{$\mu.\textit{from} \neq \textit{peer} \lor \mu.\textit{callId} \neq \textit{callId}$} \State \Return \EndIf
-    \State \textbf{await} $pc$.\texttt{setRemoteDescription}($\mu.\textit{sdp}$)
-    \State \textbf{await} \Call{Flush}{\,}
-    \If{$\mu$ is an offer}
-        \State $a \gets pc$.\texttt{createAnswer}(); $pc$.\texttt{setLocalDescription}($a$); emit \texttt{answer}($a$)
-    \EndIf
-\EndProcedure
-\Statex
-\Procedure{Flush}{\,}
-    \If{$pc.\textit{remoteDescription} = \bot \lor \mathcal{P} = [\,]$} \State \Return \EndIf
-    \State $Q \gets \mathcal{P}$; $\mathcal{P} \gets [\,]$ \Comment{swap before awaiting}
-    \ForAll{$c \in Q$ in arrival order}
-        \State \textbf{try} \textbf{await} $pc$.\texttt{addIceCandidate}($c$) \textbf{catch} log and continue
-    \EndFor
-\EndProcedure
-\end{algorithmic}
-\end{algorithm}
+\paragraph{ICE candidate buffering.} With trickle ICE, a candidate can arrive before the remote description is applied, and \texttt{addIceCandidate} then fails; a naive client silently loses it, and if it was the only working candidate (for example the relay candidate behind a strict NAT) the call fails. Algorithm~\ref{alg:icebuffer} buffers such candidates and flushes them once the description is set. The flush swaps the buffer out before its first \textbf{await}, and JavaScript runs handlers to completion between awaits, so a candidate arriving during the flush is applied directly: none is lost or applied twice.
 
-\paragraph{Why buffering is needed.} With trickle ICE~\cite{rfc8838} the answerer's candidates can reach the initiator before the answer does, and on the answerer's side candidates can arrive while the offer is still being applied. Calling \texttt{addIceCandidate} before a remote description is set fails, and a naive client silently loses those candidates. If the lost candidates were the only working ones (for example the relay candidates behind a strict NAT), the call fails. Algorithm~\ref{alg:icebuffer} prevents this loss:
+\paragraph{Recovery ladder.} A call that silently stays at ``Negotiating video\ldots'' is the most common failure on restrictive networks. Each client therefore escalates through four tiers (Algorithm~\ref{alg:ladder}): STUN-first peer-to-peer, ICE restart, a relay-only rebuild, and the managed Daily fallback, when \texttt{connectionState} or \texttt{iceConnectionState} becomes \texttt{failed}, or when no remote video arrives within 12\,s. The initiator escalates at once; the answerer waits 5\,s, which gives the initiator's ICE restart time to repair both sides. The escalation is bounded: the flags \texttt{forceRelay} and \texttt{providerOverride} only change once per call, and the restart flag is cleared only when the connection is rebuilt, so a client performs at most two ICE restarts, one relay rebuild and one provider switch before reaching a terminal state.
 
-\begin{proposition}[No candidate loss]
-For the current peer connection, every candidate received from the matched peer for the current call is passed to \texttt{addIceCandidate} after a remote description has been set, unless the connection is rebuilt first.
-\end{proposition}
-\begin{proof}
-A received candidate is either applied immediately, which happens only when a remote description exists, or appended to $\mathcal{P}$. Every \textup{\textsc{OnRemoteDescription}} sets the description and then calls \textup{\textsc{Flush}}, which applies all of $\mathcal{P}$. Because \textup{\textsc{Flush}} swaps $\mathcal{P}$ out before its first \textbf{await}, a candidate that arrives during the flush finds the description already set and is applied directly, so it is neither lost nor applied twice. JavaScript runs event handlers to completion between \textbf{await} points, so the swap cannot interleave with an append. Only a rebuild clears $\mathcal{P}$, and a rebuild discards the old connection along with the candidates gathered for it.
-\end{proof}
-
-%----------------------------------------------------------------------------
-\section{Evaluation Plan}
-\label{sec:ch3-evaluation-plan}
-
-The evaluation measures only what can be reproduced in a sandboxed build environment without user secrets. Everything that needs real networks or cameras is marked as a placeholder in Chapter~\ref{Chapter5}.
-
-\begin{enumerate}[leftmargin=*]
-    \item \textbf{Functional correctness.}
-    \begin{itemize}
-        \item A \texttt{pytest} suite of 113 tests runs the real ASGI application against an in-memory MongoDB (\texttt{mongomock\_motor}). It uses a real local \texttt{redis-server} when one is available, loopback STUN and TURN responders for \texttt{/api/turn-check}, and a live uvicorn server for end-to-end Socket.IO signalling.
-        \item A Jest suite of 13 tests covers the React client.
-    \end{itemize}
-    \item \textbf{Matchmaking cost and invariants.} The benchmark script \texttt{benchmark\_metrics.py} (in \texttt{backend/tests/}) drives \textup{\textsc{FindMatch}} with $N \in \{100, 500, 1000, 2000\}$ simulated users.
-    \begin{itemize}
-        \item \textbf{Scenarios:} cross-college with colleges drawn uniformly from 25 institutions; cross-college skewed, with 50\% of users from one college; and same-college over 25 queues.
-        \item \textbf{Levels:} the engine (direct calls) and the full HTTP path through the ASGI application.
-        \item \textbf{Back-ends:} the in-process fallback and a real Redis server.
-        \item \textbf{Measurement:} each configuration is repeated 3 times. Latency is taken with \texttt{time.perf\_counter\_ns()}, and percentiles use linear interpolation.
-        \item \textbf{Invariants checked:} no same-college pair in \textsf{CC} mode, no duplicate call ids, every initiator's partner picks up its pending match, and the leftover cross-college queue holds a single college (Proposition~\ref{prop:single-college}).
-    \end{itemize}
-    Arrivals in the benchmark are sequential, so the benchmark satisfies (A1) and (A2) and does not exercise the cases in Remark~\ref{rem:stale}.
-    \item \textbf{Verification accuracy.} The domain filter is evaluated on a 162-address corpus: all 113 specific whitelisted domains, 30 suffix-only domains, 10 public or corporate domains, 5 look-alike spoofs and 4 development-only test domains. It is evaluated under both the development and the production configuration.
-    \item \textbf{Moderation accuracy.} \texttt{content\_is\_disallowed} is evaluated on a synthetic, hand-labelled corpus of 96 messages in nine categories, in both the chat and the bio context.
-    \item \textbf{Protocol cost.} The STUN/TURN message encoders and decoders, and the full \texttt{/api/turn-check} handshakes against loopback responders, are timed over 300 iterations.
-\end{enumerate}
-The run environment, raw numbers and caveats are recorded in \texttt{test\_reports/phase1\_metrics.json} and analysed in Chapter~\ref{Chapter5}.
