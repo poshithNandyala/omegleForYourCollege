@@ -480,6 +480,8 @@ def aggregate_runs(runs):
             "max_queue_depth_after_arrivals": recorder.max_queue_depth,
             "pairs_per_second": round(len(recorder.pairs) / wall_s, 1),
             "requests_per_second": round(requests / wall_s, 1),
+            "pairing_request_p50_us": summarize_ns(recorder.latency["paired"]).get("p50"),
+            "pairing_request_p95_us": summarize_ns(recorder.latency["paired"]).get("p95"),
             "invariants": recorder.invariants(),
         })
     return {
@@ -545,6 +547,8 @@ def benchmark_matchmaking(sizes, engine_reps, http_reps, redis_url):
             "Single process, single event loop, sequential requests: this measures per-request server "
             "processing cost and serial throughput, not behaviour under concurrent load or multiple workers.",
             "Client-perceived time-to-match also includes the 650 ms poll interval and queue wait for a peer.",
+            "Measured on a shared cloud VM (see environment): absolute numbers vary between runs; each "
+            "repetition's own pairing p50/p95 is kept in runs[] so that run-to-run spread is visible.",
         ],
         "scenarios": {},
     }
@@ -890,7 +894,7 @@ def main():
         dom_repeats, dom_loops, mod_repeats = 5, 20, 20
         batch_size, batches, probe_iterations = 200, 50, 50
     else:
-        sizes, engine_reps, http_reps = [100, 500, 1000, 2000], 3, 1
+        sizes, engine_reps, http_reps = [100, 500, 1000, 2000], 3, 3
         dom_repeats, dom_loops, mod_repeats = 15, 200, 300
         batch_size, batches, probe_iterations = 1000, 300, 300
 
