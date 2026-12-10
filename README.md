@@ -1,6 +1,8 @@
-# CampusLink
+# Rubaru
 
-CampusLink is a college-only video chat and networking app built with React, FastAPI, MongoDB, Socket.IO, and WebRTC.
+**Rubaru** — random video chat for verified college students. Match instantly with students from campuses across India. Chat, video call, skip anytime. College email only — no bots, no fakes, no creeps.
+
+Built with React, FastAPI, MongoDB, Redis, Socket.IO, and WebRTC. (The prototype was developed under the code name *CampusLink*; user-facing and API identity is now Rubaru. REST paths and Socket.IO event names are unchanged.)
 
 ## Call Features
 
@@ -28,6 +30,34 @@ Frontend:
 cd frontend
 npm install
 npm start
+```
+
+The "Continue with Google" button uses Emergent's hosted OAuth and is hidden unless `REACT_APP_ENABLE_GOOGLE_OAUTH=true` is set in `frontend/.env` (the backend `/api/auth/google/callback` route is unchanged). The placeholder signup domains `test.edu.in` and `college.ac.in` are only accepted when `APP_ENV=development`.
+
+## Tests and Benchmarks
+
+Backend unit + API tests (offline: in-memory MongoDB via `mongomock-motor`, server.py's in-memory Redis fallbacks, stubbed Resend, loopback STUN/TURN responder, and an end-to-end Socket.IO signaling test against the app served by uvicorn on `127.0.0.1`; the real-Redis tests run only if `redis-server` is on `PATH`):
+
+```powershell
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest tests -v
+```
+
+Phase 1 benchmarks (writes measured metrics to `test_reports/phase1_metrics.json`):
+
+```powershell
+cd backend
+python tests/benchmark_metrics.py
+```
+
+Frontend smoke tests, lint, and production build:
+
+```powershell
+cd frontend
+npm test -- --watchAll=false
+npx eslint src
+npm run build
 ```
 
 ## Same-Network Testing
@@ -75,7 +105,7 @@ Important production constraint:
 
 ### Render Deploy
 
-This repo includes [render.yaml](/c:/Users/POSHITH/GITHUB/New folder (3)/omegleForYourCollege/render.yaml) for a two-service Render deployment.
+This repo includes [render.yaml](render.yaml) for a Render Blueprint deployment (`rubaru-api` web service, `rubaru-web` static site, `rubaru-cache` Key Value instance).
 
 1. Push the repo to GitHub.
 2. In Render, create a new Blueprint from the repo.
@@ -91,7 +121,7 @@ This repo includes [render.yaml](/c:/Users/POSHITH/GITHUB/New folder (3)/omegleF
    - `TURN_CREDENTIAL`
    - `CORS_ORIGINS`
 4. Create the backend service first or note its public URL.
-5. Set frontend `REACT_APP_BACKEND_URL` to your backend URL, for example `https://campuslink-api.onrender.com`.
+5. Set frontend `REACT_APP_BACKEND_URL` to your backend URL, for example `https://rubaru-api.onrender.com`.
 6. Add your Render-to-Atlas access in MongoDB Atlas Network Access.
 7. Redeploy both services after env vars are set.
 

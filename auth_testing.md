@@ -1,9 +1,9 @@
-# CampusLink Auth Testing Playbook
+# Rubaru Auth Testing Playbook
 
 ## Test Users
 
 ### Admin User
-- **Email:** admin@campuslink.com
+- **Email:** admin@rubaru.ac.in
 - **Password:** CampusLink@2024
 - **Role:** admin
 - **Notes:** Created on startup via seed_admin()
@@ -23,7 +23,7 @@ curl -s http://localhost:8001/api/health
 ```bash
 curl -X POST http://localhost:8001/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@campuslink.com","password":"CampusLink@2024"}'
+  -d '{"email":"admin@rubaru.ac.in","password":"CampusLink@2024"}'
 ```
 
 ### 3. Test Protected Endpoint
@@ -66,7 +66,7 @@ See `INDIAN_COLLEGE_DOMAINS` list in server.py for specific domains.
 ## MongoDB Verification
 ```bash
 mongosh
-use campuslink
+use rubaru
 db.users.find().pretty()
 db.otp_tokens.find().pretty()
 db.call_history.find().pretty()

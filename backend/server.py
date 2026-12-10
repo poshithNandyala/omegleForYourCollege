@@ -37,7 +37,7 @@ from redis.exceptions import RedisError
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-DEFAULT_ADMIN_EMAIL = "admin@campuslink.com"
+DEFAULT_ADMIN_EMAIL = "admin@rubaru.ac.in"
 DEFAULT_ADMIN_PASSWORD = "CampusLink@2024"
 LAN_ORIGIN_REGEX = (
     r"^https?://("
@@ -88,7 +88,7 @@ def utcnow() -> datetime:
 # Configuration
 APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
 MONGO_URL = os.environ.get("MONGO_URL")
-DB_NAME = os.environ.get("DB_NAME", "campuslink")
+DB_NAME = os.environ.get("DB_NAME", "rubaru")
 JWT_SECRET = os.environ.get("JWT_SECRET")
 JWT_ALGORITHM = "HS256"
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
@@ -114,7 +114,7 @@ MONGO_SERVER_SELECTION_TIMEOUT_MS = int(os.environ.get("MONGO_SERVER_SELECTION_T
 MONGO_CONNECT_TIMEOUT_MS = int(os.environ.get("MONGO_CONNECT_TIMEOUT_MS", "5000"))
 MONGO_SOCKET_TIMEOUT_MS = int(os.environ.get("MONGO_SOCKET_TIMEOUT_MS", "5000"))
 REDIS_URL = os.environ.get("REDIS_URL")
-REDIS_NAMESPACE = os.environ.get("REDIS_NAMESPACE", "campuslink")
+REDIS_NAMESPACE = os.environ.get("REDIS_NAMESPACE", "rubaru")
 REQUIRE_REDIS_IN_PRODUCTION = parse_bool_env("REQUIRE_REDIS_IN_PRODUCTION", True)
 REQUIRE_TURN_IN_PRODUCTION = parse_bool_env("REQUIRE_TURN_IN_PRODUCTION", True)
 DAILY_ENABLED = parse_bool_env("DAILY_ENABLED", False)
@@ -259,29 +259,182 @@ INDIAN_COLLEGE_DOMAINS = [
     "sharda.ac.in", "bennett.edu.in", "jiit.ac.in", "jecrc.ac.in",
     # Generic student domains
     "ac.in", "edu.in", "ernet.in",
-    # For testing
-    "test.edu.in", "college.ac.in", "poshithcompany.in"
 ]
+
+# Placeholder domains used for local testing only. They are accepted solely
+# when APP_ENV == "development" (subdomains included) and rejected everywhere
+# else, even though they would otherwise pass the .ac.in / .edu.in suffix rule.
+DEV_ONLY_TEST_DOMAINS = ("test.edu.in", "college.ac.in")
+
+
+def email_domain(email: str) -> str:
+    return email.strip().lower().rsplit("@", 1)[-1]
+
+
+def is_dev_only_test_domain(domain: str) -> bool:
+    return any(domain == test_domain or domain.endswith(f".{test_domain}") for test_domain in DEV_ONLY_TEST_DOMAINS)
+
 
 def is_valid_college_email(email: str) -> bool:
     """Check if email belongs to an Indian college domain"""
-    email_lower = email.lower()
-    domain = email_lower.split("@")[-1]
-    
+    domain = email_domain(email)
+
+    if is_dev_only_test_domain(domain):
+        return APP_ENV == "development"
+
     # Direct domain match
     if domain in INDIAN_COLLEGE_DOMAINS:
         return True
-    
+
     # Check if domain ends with common Indian education suffixes
     for suffix in [".ac.in", ".edu.in", ".ernet.in"]:
         if domain.endswith(suffix):
             return True
-    
+
     return False
+
+
+# Display names for well-known institutions, keyed by email domain. Lookup
+# also walks up subdomains (e.g. smail.iitm.ac.in -> iitm.ac.in) so student
+# mail hosts resolve to their institute. Unknown domains fall back to the
+# formatted domain name below.
+KNOWN_COLLEGE_NAMES: Dict[str, str] = {
+    # IITs
+    "iitb.ac.in": "IIT Bombay",
+    "iitd.ac.in": "IIT Delhi",
+    "iitk.ac.in": "IIT Kanpur",
+    "iitm.ac.in": "IIT Madras",
+    "iitkgp.ac.in": "IIT Kharagpur",
+    "iitr.ac.in": "IIT Roorkee",
+    "iitg.ac.in": "IIT Guwahati",
+    "iith.ac.in": "IIT Hyderabad",
+    "iitbhu.ac.in": "IIT (BHU) Varanasi",
+    "iitism.ac.in": "IIT (ISM) Dhanbad",
+    "iitbbs.ac.in": "IIT Bhubaneswar",
+    "iitdh.ac.in": "IIT Dharwad",
+    "iitgn.ac.in": "IIT Gandhinagar",
+    "iitgoa.ac.in": "IIT Goa",
+    "iitj.ac.in": "IIT Jodhpur",
+    "iitmandi.ac.in": "IIT Mandi",
+    "iitp.ac.in": "IIT Patna",
+    "iitrpr.ac.in": "IIT Ropar",
+    "iitbhilai.ac.in": "IIT Bhilai",
+    "iittp.ac.in": "IIT Tirupati",
+    "iiti.ac.in": "IIT Indore",
+    "iitpkd.ac.in": "IIT Palakkad",
+    # NITs
+    "nitk.ac.in": "NIT Karnataka, Surathkal",
+    "nitw.ac.in": "NIT Warangal",
+    "nitt.edu": "NIT Tiruchirappalli",
+    "nitc.ac.in": "NIT Calicut",
+    "nits.ac.in": "NIT Silchar",
+    "nitp.ac.in": "NIT Patna",
+    "mnnit.ac.in": "MNNIT Allahabad",
+    "nitj.ac.in": "NIT Jalandhar",
+    "nitrkl.ac.in": "NIT Rourkela",
+    "svnit.ac.in": "SVNIT Surat",
+    "nitdgp.ac.in": "NIT Durgapur",
+    "manit.ac.in": "MANIT Bhopal",
+    "nita.ac.in": "NIT Agartala",
+    "nitap.ac.in": "NIT Arunachal Pradesh",
+    "nitdelhi.ac.in": "NIT Delhi",
+    "nitgoa.ac.in": "NIT Goa",
+    "nitmeghalaya.ac.in": "NIT Meghalaya",
+    "nitnagaland.ac.in": "NIT Nagaland",
+    "nitpy.ac.in": "NIT Puducherry",
+    "nitsikkim.ac.in": "NIT Sikkim",
+    "nitsri.ac.in": "NIT Srinagar",
+    "nituk.ac.in": "NIT Uttarakhand",
+    "vnit.ac.in": "VNIT Nagpur",
+    # IIITs
+    "iiitl.ac.in": "IIIT Lucknow",
+    "iiita.ac.in": "IIIT Allahabad",
+    "iiitd.ac.in": "IIIT Delhi",
+    "iiit.ac.in": "IIIT Hyderabad",
+    "iiitb.ac.in": "IIIT Bangalore",
+    "iiitm.ac.in": "ABV-IIITM Gwalior",
+    "iiitdm.ac.in": "IIITDM Kancheepuram",
+    "iiitdmj.ac.in": "IIITDM Jabalpur",
+    "iiitkurnool.ac.in": "IIITDM Kurnool",
+    "iiitdwd.ac.in": "IIIT Dharwad",
+    "iiitg.ac.in": "IIIT Guwahati",
+    "iiitn.ac.in": "IIIT Nagpur",
+    "iiitkalyani.ac.in": "IIIT Kalyani",
+    "iiitkottayam.ac.in": "IIIT Kottayam",
+    "iiitnr.ac.in": "IIIT Naya Raipur",
+    "iiitpune.ac.in": "IIIT Pune",
+    "iiitranchi.ac.in": "IIIT Ranchi",
+    "iiits.ac.in": "IIIT Sri City",
+    "iiitvadodara.ac.in": "IIIT Vadodara",
+    # IISc & IISERs
+    "iisc.ac.in": "IISc Bangalore",
+    "iiserbpr.ac.in": "IISER Berhampur",
+    "iiserberhampur.ac.in": "IISER Berhampur",
+    "iiserkol.ac.in": "IISER Kolkata",
+    "iisermohali.ac.in": "IISER Mohali",
+    "iiserpune.ac.in": "IISER Pune",
+    "iisertvm.ac.in": "IISER Thiruvananthapuram",
+    "iiserbhopal.ac.in": "IISER Bhopal",
+    "iisertirupati.ac.in": "IISER Tirupati",
+    # BITS
+    "bits-pilani.ac.in": "BITS Pilani",
+    "pilani.bits-pilani.ac.in": "BITS Pilani",
+    "goa.bits-pilani.ac.in": "BITS Pilani, Goa Campus",
+    "hyderabad.bits-pilani.ac.in": "BITS Pilani, Hyderabad Campus",
+    "dubai.bits-pilani.ac.in": "BITS Pilani, Dubai Campus",
+    # VIT, SRM, Manipal
+    "vit.ac.in": "VIT Vellore",
+    "vitstudent.ac.in": "VIT Vellore",
+    "srmist.edu.in": "SRM Institute of Science and Technology",
+    "srmuniv.ac.in": "SRM Institute of Science and Technology",
+    "manipal.edu": "Manipal Academy of Higher Education",
+    # Delhi technical universities
+    "dtu.ac.in": "Delhi Technological University",
+    "nsut.ac.in": "Netaji Subhas University of Technology",
+    "igdtuw.ac.in": "IGDTUW Delhi",
+    # Central universities
+    "du.ac.in": "University of Delhi",
+    "jnu.ac.in": "Jawaharlal Nehru University",
+    "bhu.ac.in": "Banaras Hindu University",
+    "amu.ac.in": "Aligarh Muslim University",
+    "uohyd.ac.in": "University of Hyderabad",
+    # State universities & private institutes
+    "annauniv.edu": "Anna University",
+    "psgtech.ac.in": "PSG College of Technology",
+    "pes.edu": "PES University",
+    "msrit.edu": "M S Ramaiah Institute of Technology",
+    "rvce.edu.in": "RV College of Engineering",
+    "bmsce.ac.in": "BMS College of Engineering",
+    "bmsit.in": "BMS Institute of Technology and Management",
+    "dsce.edu.in": "Dayananda Sagar College of Engineering",
+    "nmit.ac.in": "Nitte Meenakshi Institute of Technology",
+    "sit.ac.in": "Siddaganga Institute of Technology",
+    "thapar.edu": "Thapar Institute of Engineering and Technology",
+    "lpu.in": "Lovely Professional University",
+    "amity.edu": "Amity University",
+    "sharda.ac.in": "Sharda University",
+    "bennett.edu.in": "Bennett University",
+    "jiit.ac.in": "JIIT Noida",
+    "tcgcrest.in": "TCG CREST",
+}
+
+
+def lookup_known_college(domain: str) -> Optional[str]:
+    labels = domain.split(".")
+    for index in range(len(labels) - 1):
+        name = KNOWN_COLLEGE_NAMES.get(".".join(labels[index:]))
+        if name:
+            return name
+    return None
+
 
 def get_college_from_email(email: str) -> str:
     """Extract college name from email domain"""
-    domain = email.lower().split("@")[-1]
+    domain = email_domain(email)
+    known_name = lookup_known_college(domain)
+    if known_name:
+        return known_name
+
     # Remove common suffixes to get college identifier
     for suffix in [".ac.in", ".edu.in", ".ernet.in", ".edu", ".in"]:
         if domain.endswith(suffix):
@@ -478,7 +631,7 @@ def build_daily_domain_url() -> str:
 
 def build_daily_room_name(call_id: str) -> str:
     suffix = re.sub(r"[^a-zA-Z0-9_-]", "-", call_id).lower()
-    return f"campuslink-{suffix}"
+    return f"rubaru-{suffix}"
 
 
 def build_daily_room_url(room_name: str) -> str:
@@ -1606,12 +1759,12 @@ async def lifespan(app: FastAPI):
             if redis_client is not None:
                 await redis_client.aclose()
             client.close()
-            raise RuntimeError("MongoDB must be reachable before CampusLink starts in production.")
+            raise RuntimeError("MongoDB must be reachable before Rubaru starts in production.")
         if REQUIRE_REDIS_IN_PRODUCTION and REDIS_URL and not redis_reachable:
             if redis_client is not None:
                 await redis_client.aclose()
             client.close()
-            raise RuntimeError("Redis must be reachable before CampusLink starts in production.")
+            raise RuntimeError("Redis must be reachable before Rubaru starts in production.")
     
     # Create indexes
     if db_reachable:
@@ -1641,13 +1794,13 @@ async def lifespan(app: FastAPI):
         # Seed admin
         await seed_admin()
     
-    logger.info("CampusLink backend started")
+    logger.info("Rubaru backend started")
     yield
     
     if redis_client is not None:
         await redis_client.aclose()
     client.close()
-    logger.info("CampusLink backend stopped")
+    logger.info("Rubaru backend stopped")
 
 async def seed_admin():
     admin_email = os.environ.get("ADMIN_EMAIL", DEFAULT_ADMIN_EMAIL)
@@ -1673,11 +1826,11 @@ async def seed_admin():
             "password_hash": hash_password(admin_password),
             "name": "Admin",
             "role": "admin",
-            "college": "CampusLink HQ",
+            "college": "Rubaru HQ",
             "email_verified": True,
             "interests": [],
             "looking_for": [],
-            "bio": "CampusLink Administrator",
+            "bio": "Rubaru Administrator",
             "created_at": utcnow(),
             "online": False
         })
@@ -1690,7 +1843,7 @@ async def seed_admin():
         logger.info("Admin password updated")
 
 # FastAPI app
-app = FastAPI(title="CampusLink API", lifespan=lifespan)
+app = FastAPI(title="Rubaru API", lifespan=lifespan)
 
 
 @app.exception_handler(ServerSelectionTimeoutError)
@@ -1779,7 +1932,7 @@ async def send_otp(payload: OTPRequest, request: Request):
     <div style="font-family: 'Outfit', sans-serif; max-width: 500px; margin: 0 auto; padding: 40px; background: #FFF8E7;">
         <div style="background: #FFFFFF; border: 2px solid #121212; padding: 32px; box-shadow: 4px 4px 0px #121212;">
             <h1 style="font-family: 'Bricolage Grotesque', sans-serif; color: #121212; margin: 0 0 24px 0; font-size: 28px;">
-                CampusLink Verification
+                Rubaru Verification
             </h1>
             <p style="color: #4A4A4A; font-size: 16px; line-height: 1.6; margin: 0 0 24px 0;">
                 Your verification code is:
@@ -1798,7 +1951,7 @@ async def send_otp(payload: OTPRequest, request: Request):
         params = {
             "from": RESEND_FROM,
             "to": [email],
-            "subject": "Your CampusLink Verification Code",
+            "subject": "Your Rubaru Verification Code",
             "html": html_content
         }
         await asyncio.to_thread(resend.Emails.send, params)
@@ -2544,7 +2697,7 @@ async def ai_suggest_match(data: AIMatchRequest, request: Request):
         chat = LlmChat(
             api_key=EMERGENT_LLM_KEY,
             session_id=f"match_{user['user_id']}_{uuid.uuid4().hex[:8]}",
-            system_message="""You are a matchmaking AI for CampusLink, a college networking app.
+            system_message="""You are a matchmaking AI for Rubaru, a verified college video chat and networking app.
             Analyze user profiles and suggest the best matches based on compatibility.
             Consider interests, goals, and what they're looking for.
             Return JSON with top 3 matches and reasons."""
@@ -2604,7 +2757,7 @@ async def get_ice_breaker(request: Request):
         chat = LlmChat(
             api_key=EMERGENT_LLM_KEY,
             session_id=f"icebreaker_{uuid.uuid4().hex[:8]}",
-            system_message="""You are a friendly conversation starter AI for CampusLink.
+            system_message="""You are a friendly conversation starter AI for Rubaru, a verified college video chat app.
             Generate 3 casual, fun ice breaker questions or conversation starters.
             Make them relevant to both users' interests and college life.
             Keep them short and engaging."""

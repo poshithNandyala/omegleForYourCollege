@@ -1,0 +1,6 @@
+# Test-only dependencies for backend/tests (not needed in production).
+#   pip install -r requirements-dev.txt
+#   python -m pytest tests -v
+-r requirements.txt
+mongomock==4.3.0
+mongomock-motor==0.0.36

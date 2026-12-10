@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CampusLink Backend API Testing Suite
+Rubaru Backend API Testing Suite
 Tests all backend endpoints for functionality and integration
 """
 
@@ -10,7 +10,7 @@ import json
 import time
 from datetime import datetime
 
-class CampusLinkAPITester:
+class RubaruAPITester:
     def __init__(self, base_url="http://localhost:8001"):
         self.base_url = base_url
         self.token = None
@@ -136,7 +136,7 @@ class CampusLinkAPITester:
 
     def test_admin_login(self):
         """Test admin login with provided credentials"""
-        admin_email = "admin@campuslink.com"
+        admin_email = "admin@rubaru.ac.in"
         admin_password = "CampusLink@2024"
         
         success, response = self.run_test(
@@ -225,14 +225,14 @@ class CampusLinkAPITester:
                 "POST",
                 "api/auth/login",
                 401,
-                {"email": "admin@campuslink.com", "password": "wrongpassword"}
+                {"email": "admin@rubaru.ac.in", "password": "wrongpassword"}
             )
             time.sleep(0.5)  # Small delay between attempts
 
     def run_all_tests(self):
         """Run all backend tests"""
         print("=" * 60)
-        print("🚀 CAMPUSLINK BACKEND API TESTING")
+        print("🚀 RUBARU BACKEND API TESTING")
         print("=" * 60)
         
         # Basic health checks
@@ -281,7 +281,7 @@ class CampusLinkAPITester:
 
 def main():
     """Main test execution"""
-    tester = CampusLinkAPITester()
+    tester = RubaruAPITester()
     success = tester.run_all_tests()
     
     # Return appropriate exit code

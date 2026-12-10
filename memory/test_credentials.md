@@ -1,8 +1,8 @@
-# CampusLink Test Credentials
+# Rubaru Test Credentials
 
 ## Admin Account
 
-- **Email:** admin@campuslink.com
+- **Email:** admin@rubaru.ac.in
 - **Password:** CampusLink@2024
 - **Role:** admin
 

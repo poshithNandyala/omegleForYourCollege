@@ -1,5 +1,5 @@
 {
-  "name": "campuslink",
+  "name": "rubaru",
   "version": "1.0.0",
   "private": true,
   "dependencies": {
@@ -37,6 +37,8 @@
     ]
   },
   "devDependencies": {
+    "@testing-library/jest-dom": "^5.17.0",
+    "@testing-library/react": "^14.3.1",
     "autoprefixer": "^10.4.16",
     "postcss": "^8.4.32",
     "tailwindcss": "^3.3.6"
