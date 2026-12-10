@@ -32,6 +32,11 @@
 % (e.g. the supervisor's exact designation). Search the PDF for "PLACEHOLDER".
 \newcommand{\placeholder}[1]{\textcolor{red!70!black}{\textbf{[PLACEHOLDER: #1]}}}
 
+% pgfplots: fixed compatibility level (TeX Live 2023 / Overleaf ship 1.18) and
+% the groupplots library for the multi-panel benchmark figures in Chapter 5.
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots}
+
 % \screenshotplaceholder{filename}{caption}{label}
 % Includes Images/<filename> (give the extension, e.g. landing.png) when the
 % file exists; otherwise draws a framed placeholder box so pdflatex never
@@ -112,7 +117,8 @@
     \include{Chapters/Chapter4} 
     \include{Chapters/Chapter5} 
  	\include{Chapters/Chapter6} 
-    \include{Appendices/AppendixTemplate.tex}
+    \appendix % chapters from here on are lettered A, B, C
+    \include{Appendices/AppendixTemplate}
 
     \bibliography{Ref}
 

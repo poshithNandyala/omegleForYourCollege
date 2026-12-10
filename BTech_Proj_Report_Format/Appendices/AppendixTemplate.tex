@@ -1,7 +1,239 @@
-% Appendix Template
+% Appendices A--C. \appendix is issued in main.tex before this file is included,
+% so the chapters below are lettered A, B and C.
+%
+% Every row is taken from backend/server.py, backend/.env.example and
+% frontend/.env.example at the evaluated commit. No secret values appear here.
 
-\chapter*{Appendix Title Here} 
+%============================================================================
+\chapter{REST API Reference}
+\label{AppendixA} % For referencing this appendix elsewhere, use \ref{AppendixA}
 
-\label{AppendixX} 
+All 33 routes are served by the FastAPI application in \texttt{backend/server.py}. They are listed in the order in which the file defines them, grouped by area. \emph{Auth} is ``JWT'' when the route calls \texttt{get\_current\_user}, which accepts the HttpOnly access-token cookie or an \texttt{Authorization: Bearer} header; otherwise it is ``--''. Limits are per user unless stated otherwise. Routes marked \emph{(backend-only)} have no screen in the web client. The route-inventory test of Table~\ref{tab:pytest} fails if any of these paths disappears.
 
-Write your Appendix content here.
+{\small
+\setlength{\tabcolsep}{4pt}
+\begin{longtable}{@{}r>{\ttfamily}l>{\raggedright\arraybackslash\ttfamily}p{0.30\linewidth}c>{\raggedright\arraybackslash}p{0.41\linewidth}@{}}
+\caption{The 33 REST endpoints.}
+\label{tab:rest-api}\\
+\toprule
+\textbf{\#} & \textbf{\normalfont\bfseries Method} & \textbf{\normalfont\bfseries Path} & \textbf{Auth} & \textbf{Behaviour, body and limits} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\textit{Table~\thetable{} continued}} \\
+\toprule
+\textbf{\#} & \textbf{\normalfont\bfseries Method} & \textbf{\normalfont\bfseries Path} & \textbf{Auth} & \textbf{Behaviour, body and limits} \\
+\midrule
+\endhead
+\midrule
+\multicolumn{5}{@{}r}{\textit{continued on next page}} \\
+\endfoot
+\bottomrule
+\endlastfoot
+\multicolumn{5}{@{}l}{\textit{Authentication (8)}} \\
+1 & POST & /api/\allowbreak{}auth/\allowbreak{}send-otp & -- & Body \texttt{email}. Checks the college domain and issues a six-digit OTP valid for 10~min, replacing earlier codes. Sent through Resend (HTTP~503 without a key). Limit: 3 per 10~min per IP and e-mail. \\
+2 & POST & /api/\allowbreak{}auth/\allowbreak{}verify-otp & -- & Body \texttt{email}, \texttt{otp} (six digits). Checks code and expiry, deletes the code, and marks the e-mail verified for 30~min. No attempt cap. \\
+3 & POST & /api/\allowbreak{}auth/\allowbreak{}register & -- & Body \texttt{email}, \texttt{password} ($\geq 6$), \texttt{name} ($\geq 2$), \texttt{interests}, \texttt{looking\_for}. Needs an unexpired verification. Stores a bcrypt hash, sets the session cookies and returns the access token. \\
+4 & POST & /api/\allowbreak{}auth/\allowbreak{}login & -- & Body \texttt{email}, \texttt{password}. Five failures per IP and e-mail lock the identifier for 15~min (HTTP~429). The same error is returned for an unknown e-mail and a wrong password. Sets the session cookies. \\
+5 & GET & /api/\allowbreak{}auth/\allowbreak{}me & JWT & Returns the signed-in user. \\
+6 & POST & /api/\allowbreak{}auth/\allowbreak{}logout & -- & Clears the session cookies. \\
+7 & GET & /api/\allowbreak{}auth/\allowbreak{}google & -- & Legacy; returns a message only. \\
+8 & POST & /api/\allowbreak{}auth/\allowbreak{}google/\allowbreak{}callback & -- & Body \texttt{session\_id}. Exchanges the OAuth broker's session for a profile, applies the same domain check and signs the user in. The client button is hidden by default. \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{Users (3)}} \\
+9 & GET & /api/\allowbreak{}users/\allowbreak{}profile & JWT & Own profile. \\
+10 & PUT & /api/\allowbreak{}users/\allowbreak{}profile & JWT & Body \texttt{name}, \texttt{interests}, \texttt{looking\_for}, \texttt{bio} ($\leq 500$). Name and bio are moderated, the bio with the contact rule. Limit 10 per 10~min. \\
+11 & GET & /api/\allowbreak{}users/\allowbreak{}\{user\_\allowbreak{}id\} & JWT & Another user's public profile, refused across a block. \emph{(backend-only)} \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{Friends and direct messages (5)}} \\
+12 & POST & /api/\allowbreak{}friends/\allowbreak{}add & JWT & Body \texttt{friend\_user\_id}. Creates the friendship in both directions; refused across a block. Limit 20 per 10~min. \\
+13 & DELETE & /api/\allowbreak{}friends/\allowbreak{}\{friend\_\allowbreak{}id\} & JWT & Removes the friendship in both directions. \\
+14 & GET & /api/\allowbreak{}friends & JWT & Friends' public profiles (up to 100). \\
+15 & GET & /api/\allowbreak{}friends/\allowbreak{}messages/\allowbreak{}\{friend\_\allowbreak{}id\} & JWT & Message history with a friend; HTTP~403 for non-friends. \\
+16 & POST & /api/\allowbreak{}friends/\allowbreak{}messages & JWT & Body \texttt{receiver\_id}, \texttt{content}. Friends only; moderated, stored and pushed as \texttt{friend\_message}. Limit 60 per minute. \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{Safety (4)}} \\
+17 & GET & /api/\allowbreak{}safety/\allowbreak{}blocks & JWT & Users blocked by the caller. \\
+18 & POST & /api/\allowbreak{}safety/\allowbreak{}block & JWT & Body \texttt{target\_user\_id}, optional \texttt{reason}. Rejects self-blocks; updates the block cache; removes both users from all queues and discards pending matches. Limit 30 per hour. \\
+19 & DELETE & /api/\allowbreak{}safety/\allowbreak{}block/\allowbreak{}\{target\_\allowbreak{}user\_\allowbreak{}id\} & JWT & Removes the block and its cache entry. \\
+20 & POST & /api/\allowbreak{}safety/\allowbreak{}report & JWT & Body \texttt{reported\_user\_id}, \texttt{reason} (one of seven), optional \texttt{details}, \texttt{call\_id}, \texttt{auto\_block}. Limit 10 per hour. \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{Calls (2)}} \\
+21 & GET & /api/\allowbreak{}calls/\allowbreak{}history & JWT & The caller's 50 most recent calls, with the other participant's profile. \\
+22 & GET & /api/\allowbreak{}calls/\allowbreak{}session/\allowbreak{}\{call\_\allowbreak{}id\} & JWT & HTTP~403 unless the caller is a participant; refused across a block. Returns the ICE servers for WebRTC, or a Daily room and meeting token. Optional query \texttt{provider}. \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{Matching (2)}} \\
+23 & POST & /api/\allowbreak{}match/\allowbreak{}find & JWT & Body \texttt{mode} (\texttt{same\_college}, \texttt{same\_wifi} or \texttt{cross\_college}), optional \texttt{wifi\_identifier}, \texttt{network\_fingerprint}. Consumes a pending match or runs \textup{\textsc{FindMatch}}. Limit 240 per minute. \\
+24 & POST & /api/\allowbreak{}match/\allowbreak{}cancel & JWT & Leaves every queue, discards any pending match and marks it \texttt{cancelled\_before\_connect}. Limit 60 per minute. \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{AI assistance (2)}} \\
+25 & POST & /api/\allowbreak{}ai/\allowbreak{}suggest-match & JWT & Body \texttt{purpose}. Up to five non-blocked users with that ``looking for'' tag, plus an optional language-model analysis. \emph{(backend-only)} \\
+26 & POST & /api/\allowbreak{}ai/\allowbreak{}ice-breaker & JWT & Body \texttt{other\_user\_id}; refused across a block. Language-model conversation starters, or three fixed starters on failure. \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{Study sessions (3), backend-only}} \\
+27 & POST & /api/\allowbreak{}study/\allowbreak{}create-session & JWT & Body \texttt{topic}, \texttt{problem}. Creates \texttt{study\_<12 hex>} with the caller as participant. \\
+28 & POST & /api/\allowbreak{}study/\allowbreak{}\{session\_\allowbreak{}id\}/\allowbreak{}join & JWT & Adds the caller as a participant; HTTP~404 for an unknown session. \\
+29 & POST & /api/\allowbreak{}study/\allowbreak{}\{session\_\allowbreak{}id\}/\allowbreak{}solution & JWT & Body \texttt{content}. Appends a solution. Does not check the session or membership (Section~\ref{sec:ch6-fixes}). \\
+\addlinespace
+\multicolumn{5}{@{}l}{\textit{Operations (4)}} \\
+30 & GET & /api/\allowbreak{}turn-check & -- & STUN Binding probes of the first two STUN URLs and TURN Allocate handshakes of the first six TURN URLs. Limit 6 per 5~min per IP. \\
+31 & GET & /api/\allowbreak{}rtc-config & -- & ICE servers, \texttt{turn\_enabled} and \texttt{credentials\_source}. \\
+32 & GET & /api/\allowbreak{}health & -- & \texttt{healthy} or \texttt{degraded} from MongoDB and Redis reachability; online users; TURN and Daily configuration. Render health check. \\
+33 & GET & /api/\allowbreak{}stats & -- & Total users, online users and total calls. \\
+\end{longtable}
+}
+
+%============================================================================
+\chapter{Socket.IO Signalling Contract}
+\label{AppendixB} % For referencing this appendix elsewhere, use \ref{AppendixB}
+
+The 13 handlers below are registered with \texttt{@sio.event} in \texttt{backend/server.py}. Each user's sockets join the room \texttt{user:<user\_id>}, and every server-to-client event in the last column is emitted to the target user's room unless it says ``caller''.
+
+\paragraph{Common checks.} Every handler except \texttt{connect}, \texttt{disconnect} and \texttt{register\_user} first requires a registered socket. Otherwise it emits \texttt{error} with ``Socket is not registered.'' Rate limits are fixed windows per user, except \texttt{register\_user}, which is limited per socket. A check marked ``block'' uses the per-process block cache, and a handler that fails a check emits \texttt{error} with a reason to the caller, except where the table says the event is dropped silently. The relays forward the client's payload unchanged and add \texttt{from\_id}. They do not check that the two users share a call; clients ignore events whose \texttt{from\_id} or \texttt{call\_id} does not match their own call.
+
+{\small
+\setlength{\tabcolsep}{4pt}
+\begin{longtable}{@{}>{\raggedright\arraybackslash\ttfamily}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.18\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.28\linewidth}@{}}
+\caption{The 13 Socket.IO events (client to server) and what the server emits.}
+\label{tab:socket-events}\\
+\toprule
+\textbf{\normalfont\bfseries Event} & \textbf{Payload} & \textbf{Checks} & \textbf{Effect and server emits} \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\textit{Table~\thetable{} continued}} \\
+\toprule
+\textbf{\normalfont\bfseries Event} & \textbf{Payload} & \textbf{Checks} & \textbf{Effect and server emits} \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{@{}r}{\textit{continued on next page}} \\
+\endfoot
+\bottomrule
+\endlastfoot
+connect & -- & -- & Logged only. \\
+\addlinespace
+disconnect & -- & -- & Marks the user offline (unless another socket remains), leaves all queues, discards a pending match and marks its call \texttt{cancelled\_\allowbreak{}before\_\allowbreak{}connect}. \\
+\addlinespace
+register\_\allowbreak{}user & \texttt{access\_token}, \texttt{user\_id} & 10 per minute per socket; token present and valid; \texttt{user\_id} matches the token, otherwise \texttt{error} and disconnect & Joins the user room and marks the user online. Emits \texttt{registered} \{\texttt{status}, \texttt{user\_id}\} to the caller. \\
+\addlinespace
+call\_\allowbreak{}ready & \texttt{target\_id}, \texttt{call\_id} & Block; both users are participants of the call & Adds the caller to the ready set of the call. When both are ready, emits \texttt{call\_ready} \{\texttt{from\_id}, \texttt{call\_id}\} to both users. \\
+\addlinespace
+friend\_\allowbreak{}call\_\allowbreak{}invite & \texttt{target\_id}, optional \texttt{call\_id} & 20 per minute; not self; friends; block; caller exists & Creates or updates a \texttt{friend} call (\texttt{ringing}). Emits \texttt{friend\_\allowbreak{}call\_\allowbreak{}invite} \{\texttt{from\_id}, \texttt{call\_id}, \texttt{caller}\}, and \texttt{friend\_\allowbreak{}call\_\allowbreak{}invite\_\allowbreak{}sent} to the caller. \\
+\addlinespace
+friend\_\allowbreak{}call\_\allowbreak{}accept & \texttt{target\_id}, \texttt{call\_id} & Friends; block; user exists & Sets the call to \texttt{matched}. Emits \texttt{friend\_\allowbreak{}call\_\allowbreak{}accepted} \{\texttt{from\_id}, \texttt{call\_id}, \texttt{callee}\}. \\
+\addlinespace
+friend\_\allowbreak{}call\_\allowbreak{}decline & \texttt{target\_id}, \texttt{call\_id} & Registered only & Sets the call to \texttt{declined} and clears its ready set. Emits \texttt{friend\_\allowbreak{}call\_\allowbreak{}declined} \{\texttt{from\_id}, \texttt{call\_id}\}. \\
+\addlinespace
+offer & \texttt{target\_id}, \texttt{offer}, \texttt{call\_id} & 40 per minute; block & Emits \texttt{offer} \{\texttt{offer}, \texttt{from\_id}, \texttt{call\_id}\}. \\
+\addlinespace
+answer & \texttt{target\_id}, \texttt{answer}, \texttt{call\_id} & 40 per minute; block & Emits \texttt{answer} \{\texttt{answer}, \texttt{from\_id}, \texttt{call\_id}\}. \\
+\addlinespace
+ice\_\allowbreak{}candidate & \texttt{target\_id}, \texttt{candidate}, \texttt{call\_id} & 600 per minute; block (dropped silently) & Emits \texttt{ice\_candidate} \{\texttt{candidate}, \texttt{from\_id}, \texttt{call\_id}\}. \\
+\addlinespace
+screen\_\allowbreak{}share & \texttt{target\_id}, \texttt{call\_id}, \texttt{active} & 30 per minute; block (dropped silently) & Emits \texttt{screen\_share} \{\texttt{from\_id}, \texttt{call\_id}, \texttt{active}\}. \\
+\addlinespace
+end\_\allowbreak{}call & \texttt{target\_id}, \texttt{call\_id}, \texttt{duration} & Registered only & Sets the call to \texttt{ended} with \texttt{ended\_at} and the client's \texttt{duration}; clears the ready set. Emits \texttt{call\_ended} \{\texttt{from\_id}, \texttt{call\_id}\}. \\
+\addlinespace
+chat\_\allowbreak{}message & \texttt{target\_id}, \texttt{message} & 60 per minute; block; moderation (\texttt{forbid\_contact} off) & Stores the message in \texttt{messages}. Emits \texttt{chat\_message} \{\texttt{message}, \texttt{from\_id}\}. \\
+\end{longtable}
+}
+
+In addition, the REST endpoint \texttt{POST /api/friends/messages} emits \texttt{friend\_message} to the receiver's room. Socket.IO runs with a 25\,s ping interval, a 30\,s ping timeout and a maximum HTTP buffer of 1,000,000 bytes. With \texttt{REDIS\_URL} set, events are fanned out between instances by \texttt{AsyncRedisManager} on the channel \texttt{<REDIS\_NAMESPACE>:socketio}.
+
+%============================================================================
+\chapter{Environment Variable Reference}
+\label{AppendixC} % For referencing this appendix elsewhere, use \ref{AppendixC}
+
+The backend reads its configuration from the environment (or \texttt{backend/.env}); the frontend reads build-time variables from \texttt{frontend/.env}. Table~\ref{tab:env-backend} lists every variable the backend reads, with the default from \texttt{server.py}, and Table~\ref{tab:env-frontend} lists the frontend variables. Variables marked \emph{secret} must be set per deployment and never committed. In \texttt{render.yaml} they are declared with \texttt{sync: false}, except \texttt{JWT\_SECRET}, which Render generates. No secret value appears in this report.
+
+{\small
+\setlength{\tabcolsep}{4pt}
+\begin{longtable}{@{}>{\raggedright\arraybackslash\ttfamily}p{0.33\linewidth}>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.40\linewidth}@{}}
+\caption{Backend environment variables (\texttt{server.py}).}
+\label{tab:env-backend}\\
+\toprule
+\textbf{\normalfont\bfseries Variable} & \textbf{Default} & \textbf{Purpose} \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\textit{Table~\thetable{} continued}} \\
+\toprule
+\textbf{\normalfont\bfseries Variable} & \textbf{Default} & \textbf{Purpose} \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{@{}r}{\textit{continued on next page}} \\
+\endfoot
+\bottomrule
+\endlastfoot
+\multicolumn{3}{@{}l}{\textit{Core and security}} \\
+MONGO\_\allowbreak{}URL & required, \emph{secret} & MongoDB connection string; startup fails without it. \\
+DB\_\allowbreak{}NAME & \texttt{rubaru} & Database name. \\
+JWT\_\allowbreak{}SECRET & required, \emph{secret} & HS256 signing key; startup fails without it; a warning is logged below 32 characters outside development. \\
+APP\_\allowbreak{}ENV & \texttt{development} & \texttt{production} enables secure cookies by default, rejects test domains and enforces the Redis and TURN requirements. \\
+ALLOW\_\allowbreak{}LAN\_\allowbreak{}ORIGINS & \texttt{true} & If true, Socket.IO accepts any origin (LAN testing); \texttt{render.yaml} sets it to false. \\
+CORS\_\allowbreak{}ORIGINS & localhost and 127.0.0.1 on ports 3000 and 8001 & Comma-separated allowed origins. \\
+TRUST\_\allowbreak{}PROXY\_\allowbreak{}HEADERS & \texttt{false} & Take the client IP from proxy headers (set behind Render's proxy). \\
+COOKIE\_\allowbreak{}SECURE & \texttt{true} unless development & \texttt{Secure} flag on session cookies. \\
+COOKIE\_\allowbreak{}SAMESITE & \texttt{none} if secure, else \texttt{lax} & \texttt{SameSite} attribute of session cookies. \\
+COOKIE\_\allowbreak{}DOMAIN & unset & Optional cookie domain. \\
+\addlinespace
+\multicolumn{3}{@{}l}{\textit{Verification and e-mail}} \\
+RESEND\_\allowbreak{}API\_\allowbreak{}KEY & unset, \emph{secret} & Resend key; without it \texttt{send-otp} returns HTTP~503. \\
+RESEND\_\allowbreak{}FROM & set per deployment & Sender address of OTP e-mails. \\
+OTP\_\allowbreak{}VERIFICATION\_\allowbreak{}TTL\_\allowbreak{}MINUTES & \texttt{30} & Validity of a verified e-mail before registration. \\
+OTP\_\allowbreak{}RATE\_\allowbreak{}LIMIT\_\allowbreak{}WINDOW\_\allowbreak{}MINUTES & \texttt{10} & OTP request window. \\
+OTP\_\allowbreak{}RATE\_\allowbreak{}LIMIT\_\allowbreak{}MAX\_\allowbreak{}REQUESTS & \texttt{3} & OTP requests per window per IP and e-mail. \\
+ADMIN\_\allowbreak{}EMAIL & \texttt{admin@\allowbreak{}rubaru.ac.in} & Seeded administrator account. \\
+ADMIN\_\allowbreak{}PASSWORD & \emph{secret}; a built-in value only in development & Seeded administrator password. Seeding is skipped outside development if the built-in value is supplied. \\
+\addlinespace
+\multicolumn{3}{@{}l}{\textit{MongoDB timeouts}} \\
+MONGO\_\allowbreak{}SERVER\_\allowbreak{}SELECTION\_\allowbreak{}TIMEOUT\_\allowbreak{}MS & \texttt{5000} & Server selection timeout. \\
+MONGO\_\allowbreak{}CONNECT\_\allowbreak{}TIMEOUT\_\allowbreak{}MS & \texttt{5000} & Connection timeout. \\
+MONGO\_\allowbreak{}SOCKET\_\allowbreak{}TIMEOUT\_\allowbreak{}MS & \texttt{5000} & Socket timeout. \\
+\addlinespace
+\multicolumn{3}{@{}l}{\textit{Shared state and matching}} \\
+REDIS\_\allowbreak{}URL & unset, \emph{secret} & Redis for queues, rate limits, presence and Socket.IO fan-out; without it, in-process fallback. \\
+REDIS\_\allowbreak{}NAMESPACE & \texttt{rubaru} & Prefix of all Redis keys and of the Socket.IO channel. \\
+REQUIRE\_\allowbreak{}REDIS\_\allowbreak{}IN\_\allowbreak{}PRODUCTION & \texttt{true} & Refuse to start in production without a reachable Redis. \\
+MATCH\_\allowbreak{}QUEUE\_\allowbreak{}TTL\_\allowbreak{}SECONDS & \texttt{90} & Lifetime of a waiting user's queue state. \\
+MATCH\_\allowbreak{}PENDING\_\allowbreak{}TTL\_\allowbreak{}SECONDS & \texttt{30} & Lifetime of a pending match. \\
+BLOCK\_\allowbreak{}CACHE\_\allowbreak{}TTL\_\allowbreak{}SECONDS & \texttt{30} & Lifetime of a block-cache entry. \\
+BLOCK\_\allowbreak{}CACHE\_\allowbreak{}MAX\_\allowbreak{}ENTRIES & \texttt{50000} & Size bound of the block cache. \\
+ALLOW\_\allowbreak{}WIFI\_\allowbreak{}IDENTIFIER\_\allowbreak{}OVERRIDE & \texttt{false} & Let clients supply a custom same-network identifier. \\
+\addlinespace
+\multicolumn{3}{@{}l}{\textit{STUN, TURN and media}} \\
+STUN\_\allowbreak{}URLS & two Google STUN servers & Comma-separated STUN URLs. \\
+TURN\_\allowbreak{}URL & unset & Comma-separated static TURN URLs. \\
+TURN\_\allowbreak{}USERNAME & unset, \emph{secret} & Static TURN user name. \\
+TURN\_\allowbreak{}CREDENTIAL & unset, \emph{secret} & Static TURN credential. \\
+METERED\_\allowbreak{}APP\_\allowbreak{}NAME & empty & Metered application name; with the key, TURN credentials are fetched from Metered's API. \\
+METERED\_\allowbreak{}API\_\allowbreak{}KEY & unset, \emph{secret} & Metered API key. \\
+ICE\_\allowbreak{}CACHE\_\allowbreak{}TTL\_\allowbreak{}SECONDS & \texttt{3600} & Cache lifetime of fetched ICE servers. \\
+REQUIRE\_\allowbreak{}TURN\_\allowbreak{}IN\_\allowbreak{}PRODUCTION & \texttt{true} & Report TURN as required in production call sessions. \\
+DAILY\_\allowbreak{}ENABLED & \texttt{false} & Enable the Daily provider (\texttt{.env.example} sets \texttt{true}). \\
+DAILY\_\allowbreak{}API\_\allowbreak{}KEY & unset, \emph{secret} & Daily REST API key. \\
+DAILY\_\allowbreak{}DOMAIN & empty & Daily domain. \\
+DAILY\_\allowbreak{}ROOM\_\allowbreak{}PRIVACY & \texttt{private} & Privacy of created rooms. \\
+DAILY\_\allowbreak{}ROOM\_\allowbreak{}EXP\_\allowbreak{}MINUTES & \texttt{30} & Room expiry. \\
+DAILY\_\allowbreak{}SFU\_\allowbreak{}SWITCHOVER & \texttt{0.5} & Daily \texttt{sfu\_switchover} room property. \\
+\addlinespace
+\multicolumn{3}{@{}l}{\textit{AI}} \\
+EMERGENT\_\allowbreak{}LLM\_\allowbreak{}KEY & unset, \emph{secret} & Key for the language-model features; without it the fallbacks are used. \\
+\end{longtable}
+}
+
+\begin{table}[htbp]
+\centering
+\caption{Frontend build variables (\texttt{frontend/.env.example}).}
+\label{tab:env-frontend}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\ttfamily}l>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{\normalfont\bfseries Variable} & \textbf{Example value} & \textbf{Purpose} \\
+\midrule
+REACT\_APP\_BACKEND\_URL & empty & Backend base URL; empty means the browser's current host on port 8001. \\
+HOST & \texttt{0.0.0.0} & Bind the development server to all interfaces for same-network testing. \\
+PORT & \texttt{3000} & Development server port. \\
+REACT\_APP\_ENABLE\_GOOGLE\_OAUTH & \texttt{false} & Show the Google sign-in button only when exactly \texttt{true}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
