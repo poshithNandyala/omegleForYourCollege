@@ -3083,6 +3083,19 @@ async def cancel_match(request: Request):
 
 # ============ AI MATCHING ENDPOINTS ============
 
+def load_llm_chat_classes():
+    """Return (LlmChat, UserMessage) when the optional LLM integration is
+    installed and configured, else None so callers use their fixed fallback
+    without logging an error on every request."""
+    if not EMERGENT_LLM_KEY:
+        return None
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+    except ImportError:
+        return None
+    return LlmChat, UserMessage
+
+
 @app.post("/api/ai/suggest-match")
 async def ai_suggest_match(data: AIMatchRequest, request: Request):
     """Get AI-powered match suggestions"""
@@ -3113,10 +3126,15 @@ async def ai_suggest_match(data: AIMatchRequest, request: Request):
     if not potential_users:
         return {"suggestions": [], "message": "No matching users found"}
     
-    # Use Gemini for AI matching
+    llm = load_llm_chat_classes()
+    if llm is None:
+        return {
+            "suggestions": potential_users[:5],
+            "ai_analysis": None,
+            "error": "AI analysis unavailable"
+        }
+    LlmChat, UserMessage = llm
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage
-        
         chat = LlmChat(
             api_key=EMERGENT_LLM_KEY,
             session_id=f"match_{user['user_id']}_{uuid.uuid4().hex[:8]}",
@@ -3149,7 +3167,7 @@ Return JSON: {{"matches": [{{"name": "...", "reason": "short reason"}}]}}"""
             "ai_analysis": response
         }
     except Exception as e:
-        logger.error(f"AI matching error: {e}")
+        logger.warning(f"AI matching failed, returning unranked suggestions: {e}")
         return {
             "suggestions": potential_users[:5],
             "ai_analysis": None,
@@ -3174,9 +3192,16 @@ async def get_ice_breaker(request: Request):
         raise HTTPException(status_code=404, detail="User not found")
     await enforce_not_blocked(user["user_id"], other_user_id)
     
+    fallback_ice_breakers = [
+        "What's your favorite spot on campus?",
+        "Any exciting projects you're working on?",
+        "What got you interested in your field?",
+    ]
+    llm = load_llm_chat_classes()
+    if llm is None:
+        return {"ice_breakers": fallback_ice_breakers}
+    LlmChat, UserMessage = llm
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage
-        
         chat = LlmChat(
             api_key=EMERGENT_LLM_KEY,
             session_id=f"icebreaker_{uuid.uuid4().hex[:8]}",
@@ -3197,14 +3222,8 @@ Give 3 short, fun conversation starters."""
         
         return {"ice_breakers": response}
     except Exception as e:
-        logger.error(f"Ice breaker error: {e}")
-        return {
-            "ice_breakers": [
-                "What's your favorite spot on campus?",
-                "Any exciting projects you're working on?",
-                "What got you interested in your field?"
-            ]
-        }
+        logger.warning(f"Ice breaker generation failed, using fallback: {e}")
+        return {"ice_breakers": fallback_ice_breakers}
 
 # ============ STUDY BUDDY ENDPOINTS ============
 

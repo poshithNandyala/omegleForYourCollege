@@ -1,0 +1,178 @@
+{
+  "generated_at": "2026-12-10T09:20:01.122Z",
+  "git_commit": "995a596588f32ac92e1428d720ba4a7376dfdd20",
+  "environment": {
+    "browser": "Chromium 158.0.8127.88 (headless, Playwright)",
+    "media": "Chromium synthetic camera and microphone (--use-fake-device-for-media-stream)",
+    "topology": "Both browsers, the React production build and the backend on one machine (127.0.0.1)",
+    "backend": "backend/server.py served by uvicorn; in-memory MongoDB (mongomock_motor) and in-memory queues",
+    "node": "v22.23.5"
+  },
+  "functional": {
+    "paired_in_call_view": true,
+    "remote_video_playing_both_sides": true,
+    "chat_delivered": true,
+    "end_call_returns_peer_to_queue": true,
+    "first_click_to_both_videos_ms": 1149
+  },
+  "discovery": {
+    "methodology": "A waits in cross-college mode; after a random 700-1400 ms B clicks Connect. discovery_ms = B click -> A call view mounted; click_to_remote_video_ms = B click -> A playing B's video. push: normal client (server emits match_found to A). poll_only: the event is suppressed in the page, so A learns of the match at its next 650 ms poll. Variants alternate.",
+    "caveats": "Loopback only: no network latency, NAT or TURN. Headless rendering. Small sample.",
+    "push": {
+      "n": 15,
+      "min_ms": 43,
+      "p50_ms": 49,
+      "p95_ms": 56.199999999999996,
+      "max_ms": 59,
+      "mean_ms": 49.6,
+      "trials": [
+        {
+          "discovery_ms": 48,
+          "click_to_remote_video_ms": 416
+        },
+        {
+          "discovery_ms": 50,
+          "click_to_remote_video_ms": 442
+        },
+        {
+          "discovery_ms": 47,
+          "click_to_remote_video_ms": 416
+        },
+        {
+          "discovery_ms": 49,
+          "click_to_remote_video_ms": 408
+        },
+        {
+          "discovery_ms": 45,
+          "click_to_remote_video_ms": 376
+        },
+        {
+          "discovery_ms": 54,
+          "click_to_remote_video_ms": 437
+        },
+        {
+          "discovery_ms": 55,
+          "click_to_remote_video_ms": 375
+        },
+        {
+          "discovery_ms": 59,
+          "click_to_remote_video_ms": 411
+        },
+        {
+          "discovery_ms": 54,
+          "click_to_remote_video_ms": 446
+        },
+        {
+          "discovery_ms": 53,
+          "click_to_remote_video_ms": 381
+        },
+        {
+          "discovery_ms": 50,
+          "click_to_remote_video_ms": 382
+        },
+        {
+          "discovery_ms": 46,
+          "click_to_remote_video_ms": 551
+        },
+        {
+          "discovery_ms": 44,
+          "click_to_remote_video_ms": 464
+        },
+        {
+          "discovery_ms": 47,
+          "click_to_remote_video_ms": 350
+        },
+        {
+          "discovery_ms": 43,
+          "click_to_remote_video_ms": 349
+        }
+      ]
+    },
+    "poll_only": {
+      "n": 15,
+      "min_ms": 66,
+      "p50_ms": 452,
+      "p95_ms": 668.3,
+      "max_ms": 704,
+      "mean_ms": 420.53333333333336,
+      "trials": [
+        {
+          "discovery_ms": 452,
+          "click_to_remote_video_ms": 821
+        },
+        {
+          "discovery_ms": 620,
+          "click_to_remote_video_ms": 1015
+        },
+        {
+          "discovery_ms": 578,
+          "click_to_remote_video_ms": 903
+        },
+        {
+          "discovery_ms": 180,
+          "click_to_remote_video_ms": 572
+        },
+        {
+          "discovery_ms": 653,
+          "click_to_remote_video_ms": 970
+        },
+        {
+          "discovery_ms": 193,
+          "click_to_remote_video_ms": 1587
+        },
+        {
+          "discovery_ms": 475,
+          "click_to_remote_video_ms": 836
+        },
+        {
+          "discovery_ms": 447,
+          "click_to_remote_video_ms": 751
+        },
+        {
+          "discovery_ms": 235,
+          "click_to_remote_video_ms": 563
+        },
+        {
+          "discovery_ms": 367,
+          "click_to_remote_video_ms": 703
+        },
+        {
+          "discovery_ms": 147,
+          "click_to_remote_video_ms": 457
+        },
+        {
+          "discovery_ms": 704,
+          "click_to_remote_video_ms": 1063
+        },
+        {
+          "discovery_ms": 585,
+          "click_to_remote_video_ms": 958
+        },
+        {
+          "discovery_ms": 66,
+          "click_to_remote_video_ms": 451
+        },
+        {
+          "discovery_ms": 606,
+          "click_to_remote_video_ms": 898
+        }
+      ]
+    },
+    "push_click_to_remote_video": {
+      "n": 15,
+      "min_ms": 349,
+      "p50_ms": 411,
+      "p95_ms": 490.0999999999999,
+      "max_ms": 551,
+      "mean_ms": 413.6
+    },
+    "poll_only_click_to_remote_video": {
+      "n": 15,
+      "min_ms": 451,
+      "p50_ms": 836,
+      "p95_ms": 1220.1999999999994,
+      "max_ms": 1587,
+      "mean_ms": 836.5333333333333
+    }
+  }
+}

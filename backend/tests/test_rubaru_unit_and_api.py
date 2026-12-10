@@ -1412,3 +1412,24 @@ def test_relays_end_call_and_friend_calls_are_limited_to_participants(live_serve
     assert call["status"] == "ended" and call["ended_by"] == a_id  # second end_call changed nothing
     assert call["started_at"] is not None and 0 <= call["duration"] <= 5
     assert run(server.db.messages.count_documents({})) == 0
+
+
+# --------------------------------------------------------------------------- #
+# 16. Optional LLM integration: quiet, fixed fallbacks when not configured
+# --------------------------------------------------------------------------- #
+
+def test_ai_endpoints_fall_back_without_llm_configuration(api, monkeypatch, caplog):
+    monkeypatch.setattr(server, "EMERGENT_LLM_KEY", None)
+    a, a_token = insert_user("a@iiitl.ac.in", name="Asha")
+    b, _ = insert_user("b@iitb.ac.in", name="Bilal")
+    run(server.db.users.update_one({"user_id": b["user_id"]}, {"$set": {"looking_for": ["study_buddy"]}}))
+
+    with caplog.at_level("WARNING", logger="server"):
+        ice = api.post("/api/ai/ice-breaker", json={"other_user_id": b["user_id"]}, headers=bearer(a_token))
+        suggest = api.post("/api/ai/suggest-match", json={"purpose": "study_buddy"}, headers=bearer(a_token))
+
+    assert ice.status_code == 200 and len(ice.json()["ice_breakers"]) == 3
+    assert suggest.status_code == 200
+    assert [u["user_id"] for u in suggest.json()["suggestions"]] == [b["user_id"]]
+    assert suggest.json()["ai_analysis"] is None
+    assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
