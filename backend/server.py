@@ -560,7 +560,7 @@ matching_queues: Dict[str, List[str]] = {}
 match_queue_states: Dict[str, Dict[str, str]] = {}
 
 # Active connections
-active_users = {}  # local-dev fallback only {user_id: sid}
+active_users: Dict[str, int] = {}  # local-dev fallback only {user_id: open socket count}
 sid_user_map: Dict[str, str] = {}
 active_calls = {}  # local-dev fallback only
 pending_matches: Dict[str, Dict[str, Any]] = {}  # {user_id: {matched_user_id, call_id, mode, created_at, is_initiator}}
@@ -786,7 +786,7 @@ async def get_online_user_count() -> int:
 
 async def mark_user_online(user_id: str) -> None:
     if redis_client is None:
-        active_users[user_id] = user_id
+        active_users[user_id] = active_users.get(user_id, 0) + 1
         return
 
     await redis_client.hincrby(online_user_counts_key(), user_id, 1)
@@ -795,7 +795,11 @@ async def mark_user_online(user_id: str) -> None:
 
 async def mark_user_offline(user_id: str) -> None:
     if redis_client is None:
-        active_users.pop(user_id, None)
+        remaining = active_users.get(user_id, 0) - 1
+        if remaining > 0:
+            active_users[user_id] = remaining
+        else:
+            active_users.pop(user_id, None)
         return
 
     remaining = await redis_client.hincrby(online_user_counts_key(), user_id, -1)
@@ -3333,6 +3337,13 @@ async def disconnect(sid):
             {"$set": {"online": still_online, "last_seen": utcnow()}}
         )
 
+        if still_online:
+            # Another socket of this user is still open (the dashboard stays
+            # connected while a per-call socket closes after a call), so the
+            # user is still searching: keep their queue entry and any match
+            # that was just made for them.
+            return
+
         await remove_user_from_queues(user_id)
         pending = await discard_pending_match(user_id)
         if pending:
@@ -3371,10 +3382,14 @@ async def register_user(sid, data):
         await sio.disconnect(sid)
         return
 
+    already_registered = sid_user_map.get(sid) == user_id
     sid_user_map[sid] = user_id
     await sio.save_session(sid, {"user_id": user_id})
     await sio.enter_room(sid, user_room(user_id))
-    await mark_user_online(user_id)
+    if not already_registered:
+        # Presence counts open sockets per user; a repeated register_user on
+        # the same socket must not count it twice.
+        await mark_user_online(user_id)
     await db.users.update_one(
         {"user_id": user_id},
         {"$set": {"online": True, "last_seen": utcnow()}}

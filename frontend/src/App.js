@@ -26,6 +26,17 @@ const resolveDefaultApiUrl = () => {
 const API_URL = trimTrailingSlash(process.env.REACT_APP_BACKEND_URL || resolveDefaultApiUrl());
 const MATCH_POLL_INTERVAL_MS = 650;
 const MATCH_WAIT_TIMEOUT_MS = 60000;
+// Call durations are recorded by the server in whole seconds.
+export const formatCallDuration = (seconds) => {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) {
+    return `${total} s`;
+  }
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return rest ? `${minutes} min ${rest} s` : `${minutes} min`;
+};
+
 const MATCH_FOUND_EVENT = 'rubaru:match_found';
 const SOCKET_URL = API_URL.replace('https://', 'wss://').replace('http://', 'ws://');
 const DEFAULT_ICE_SERVERS = [
@@ -3848,8 +3859,8 @@ const HistoryTab = () => {
                 <p className="text-sm text-text-secondary">
                   {new Date(call.created_at).toLocaleDateString()}
                 </p>
-                {call.duration && (
-                  <p className="text-sm font-bold">{Math.round(call.duration / 60)} min</p>
+                {Number.isFinite(call.duration) && (
+                  <p className="text-sm font-bold">{formatCallDuration(call.duration)}</p>
                 )}
               </div>
             </div>

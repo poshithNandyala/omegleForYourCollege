@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { render, screen, waitFor } from '@testing-library/react';
 import axios from 'axios';
-import App, { isGoogleOAuthEnabled, readTokenExpiryMs } from './App';
+import App, { formatCallDuration, isGoogleOAuthEnabled, readTokenExpiryMs } from './App';
 
 // axios 1.x ships ESM that Jest 27 (react-scripts 5) cannot parse, and these
 // smoke tests must never touch a real backend, so replace it with a stub.
@@ -181,5 +181,14 @@ describe('session refresh', () => {
     axios.post.mockRejectedValueOnce({ response: { status: 401 } });
     await expect(refreshOn401(other)).rejects.toBe(other);
     expect(axios).not.toHaveBeenCalled();
+  });
+});
+
+describe('call history duration', () => {
+  it('formats the server-recorded seconds instead of rendering a bare number', () => {
+    expect(formatCallDuration(0)).toBe('0 s');
+    expect(formatCallDuration(42)).toBe('42 s');
+    expect(formatCallDuration(60)).toBe('1 min');
+    expect(formatCallDuration(185)).toBe('3 min 5 s');
   });
 });

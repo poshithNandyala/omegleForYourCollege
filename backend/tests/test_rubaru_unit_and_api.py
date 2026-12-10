@@ -1433,3 +1433,49 @@ def test_ai_endpoints_fall_back_without_llm_configuration(api, monkeypatch, capl
     assert [u["user_id"] for u in suggest.json()["suggestions"]] == [b["user_id"]]
     assert suggest.json()["ai_analysis"] is None
     assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+
+
+# --------------------------------------------------------------------------- #
+# 17. Presence counts sockets; closing a call socket keeps the user searching
+# --------------------------------------------------------------------------- #
+
+def test_closing_one_socket_keeps_queue_until_last_socket_closes(live_server):
+    a, a_token = insert_user("a@iiitl.ac.in", name="Asha")
+    a_id = a["user_id"]
+
+    async def wait_for(predicate, timeout=3.0):
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not predicate():
+            if asyncio.get_running_loop().time() > deadline:
+                return False
+            await asyncio.sleep(0.02)
+        return True
+
+    async def scenario():
+        dashboard, call_socket = SignalingPeer(), SignalingPeer()
+        for peer in (dashboard, call_socket):
+            await peer.connect(live_server)
+            await peer.sio.emit("register_user", {"user_id": a_id, "access_token": a_token})
+            await peer.next("registered")
+        # Registering the same socket again must not count it twice.
+        await dashboard.sio.emit("register_user", {"user_id": a_id, "access_token": a_token})
+        await dashboard.next("registered")
+        assert server.active_users[a_id] == 2
+
+        assert await server.find_match(a_id, "cross_college", "IIIT Lucknow", "") is None
+        queue = server.queue_key_for("cross_college", college="IIIT Lucknow", wifi="")
+
+        # The per-call socket closes after a call: the dashboard is still open,
+        # so the user stays queued.
+        await call_socket.sio.disconnect()
+        assert await wait_for(lambda: server.active_users.get(a_id) == 1)
+        await asyncio.sleep(0.1)
+        assert a_id in server.matching_queues.get(queue, [])
+        assert server.match_queue_states.get(a_id)
+
+        # Closing the last socket (the tab) removes the user from matching.
+        await dashboard.sio.disconnect()
+        assert await wait_for(lambda: a_id not in server.matching_queues.get(queue, []))
+        assert a_id not in server.active_users and not server.match_queue_states.get(a_id)
+
+    run(scenario())
