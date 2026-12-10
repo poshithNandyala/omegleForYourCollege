@@ -34,9 +34,19 @@ npm start
 
 The "Continue with Google" button uses Emergent's hosted OAuth and is hidden unless `REACT_APP_ENABLE_GOOGLE_OAUTH=true` is set in `frontend/.env` (the backend `/api/auth/google/callback` route is unchanged). The placeholder signup domains `test.edu.in` and `college.ac.in` are only accepted when `APP_ENV=development`.
 
+## Repository Layout
+
+- `backend/server.py` — FastAPI + python-socketio ASGI app (34 REST routes, 13 Socket.IO events, MongoDB via Motor, Redis queues and pub/sub).
+- `backend/tests/` — pytest suite (`test_rubaru_unit_and_api.py`), test fixtures, loopback STUN/TURN responder and `benchmark_metrics.py`.
+- `frontend/src/App.js` — React 18 single-page client (WebRTC call lifecycle, recovery ladder, network test, dashboard); `App.test.js` holds the Jest tests.
+- `e2e/` — two-browser WebRTC test with headless Chromium (see `e2e/README.md`).
+- `test_reports/` — recorded results: `phase1_metrics.json` (benchmarks) and `e2e_browser_call.json` (browser run).
+- `BTech_Proj_Report_Format/` — the LaTeX project report and `VIVA_DEFENSE_GUIDE.md`.
+- `render.yaml` — Render Blueprint (API, static site, Key Value).
+
 ## Tests and Benchmarks
 
-Backend unit + API tests (offline: in-memory MongoDB via `mongomock-motor`, server.py's in-memory Redis fallbacks, stubbed Resend, loopback STUN/TURN responder, and an end-to-end Socket.IO signaling test against the app served by uvicorn on `127.0.0.1`; the real-Redis tests run only if `redis-server` is on `PATH`):
+Backend unit + API tests, 145 tests (offline: in-memory MongoDB via `mongomock-motor`, server.py's in-memory Redis fallbacks, stubbed Resend, loopback STUN/TURN responder, and end-to-end Socket.IO signaling tests against the app served by uvicorn on `127.0.0.1`; the real-Redis tests, including a 40-user concurrent matchmaking test, run only if `redis-server` is on `PATH`):
 
 ```powershell
 cd backend
@@ -51,13 +61,19 @@ cd backend
 python tests/benchmark_metrics.py
 ```
 
-Frontend smoke tests, lint, and production build:
+Frontend tests (18), lint, and production build:
 
 ```powershell
 cd frontend
 npm test -- --watchAll=false
-npx eslint src
+npx eslint src --ext .js,.jsx
 npm run build
+```
+
+Two-browser end-to-end call (Linux/macOS shell; builds the frontend, starts the backend with an in-memory database, and writes `test_reports/e2e_browser_call.json`):
+
+```bash
+e2e/run.sh 15
 ```
 
 ## Same-Network Testing
@@ -80,7 +96,8 @@ Important:
 - Set `COOKIE_SECURE=true` and `COOKIE_SAMESITE=none` behind HTTPS.
 - Configure `TURN_URL`, `TURN_USERNAME`, and `TURN_CREDENTIAL`. In `APP_ENV=production`, matching is blocked until TURN is configured.
 - Configure `REDIS_URL`. In `APP_ENV=production`, the backend fails startup if Redis is required but unavailable.
-- If you deploy behind a reverse proxy, set `TRUST_PROXY_HEADERS=true` so same-WiFi bucketing uses forwarded client IPs.
+- If you deploy behind a reverse proxy, set `TRUST_PROXY_HEADERS=true` so same-WiFi bucketing and per-IP rate limits use the forwarded client IP. The server takes the first `X-Forwarded-For` hop, so this is only safe when the proxy overwrites that header rather than appending to a client-supplied one; verify this for your platform. Per-account login caps do not depend on the client IP.
+- Sessions use a 12-hour access token and a 30-day refresh token that rotates on every use (`POST /api/auth/refresh`); presenting an already-used refresh token revokes all of that user's sessions.
 - Realtime signaling, matchmaking queues, pending matches, online presence, rate limits, reports, and moderation counters can all be shared through Redis.
 
 ## Deployment

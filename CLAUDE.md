@@ -20,10 +20,10 @@ This repository implements our 7th-semester B.Tech CSAI mini-project at **Indian
 - **Registration Date (Certificate):** `Jul 2023`
 
 ## 2. Key Repository Paths
-- `backend/server.py` — FastAPI + `python-socketio` ASGI monolith (33 REST endpoints, 13 Socket.IO events, MongoDB Motor, Redis queues, RFC 5389/5766 binary STUN/TURN probes, content moderation, Daily.co fallback).
-- `frontend/src/App.js` — React 18 SPA monolith (`RTCPeerConnection` lifecycle, async ICE candidate buffering, 4-stage recovery ladder, `replaceTrack` screen share, `getStats()` badge, WebRTC host-candidate subnet fingerprinting, Omegle-style `skipToNext`).
-- `backend_test.py` — Standalone HTTP integration test script.
-- `CampusLink.md` & `RUBARU_PROJECT_STATUS.md` — Deep codebase knowledge base, verified constants, DB schemas, and implementation status audit.
+- `backend/server.py` — FastAPI + `python-socketio` ASGI monolith (34 REST routes, 13 Socket.IO events, 13 MongoDB collections with 25 indexes, Redis queues and pub/sub, RFC 5389/5766 binary STUN/TURN probes, content moderation, Daily.co fallback).
+- `frontend/src/App.js` — React 18 SPA monolith (`RTCPeerConnection` lifecycle, async ICE candidate buffering, 4-stage recovery ladder, `replaceTrack` screen share, `getStats()` badge, WebRTC host-candidate subnet fingerprinting, `match_found` push with polling fallback, Omegle-style `skipToNext`, refresh-token interceptor).
+- `backend/tests/` — pytest suite (145 tests), loopback STUN/TURN responder, `benchmark_metrics.py` (writes `test_reports/phase1_metrics.json`).
+- `e2e/` — two-browser headless Chromium WebRTC test (writes `test_reports/e2e_browser_call.json`).
 - `BTech_Proj_Report_Format/` — Official IIIT Lucknow LaTeX book template (`main.tex`, `frontstuff.tex`, `certi.tex`, `acknowledge.tex`, `abstract.tex`, `Ref.bib`, `Images/Logo_IIITL.png`, `Chapters/Chapter1.tex`–`Chapter6.tex`, `Appendices/AppendixTemplate.tex`).
 
 ## 3. Strict Engineering & Reporting Rules
