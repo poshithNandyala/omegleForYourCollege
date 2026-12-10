@@ -19,7 +19,7 @@
 - Section 4 has one part per member. Each member answers questions on their own module, and each should be able to give the 30-second summary of the other three.
 - Sections 6 and 7 are the honest answers. If an examiner finds a weakness, it is better that we named it first.
 
-**Golden rule:** say what the code does and what was measured. If something was not measured (for example, call quality across real networks), say so and point to Table 5.7, where the row is marked as a placeholder. The report never estimates such values, and neither should we.
+**Golden rule:** say what the code does and what was measured. If something was not measured (for example, call quality across real wide-area networks), say so openly and point to §5.7 and §6.3. The report never estimates such values, and neither should we.
 
 **Code anchors:** line numbers refer to the submitted commit of `backend/server.py` (3,883 lines) and `frontend/src/App.js` (4,180 lines). If they drift, search for the function name.
 
@@ -129,7 +129,7 @@ All values are measured; the source is given for each. **Bold** = learn it.
 | Report | **54 pages** (9 front-matter pages, Chapters 1–6, Appendix A, 41 references) | `main.pdf` |
 
 **Not measured: say so if asked.**
-- Round-trip time, loss and relay use across real networks (Table 5.7, placeholder rows that need deployment TURN credentials).
+- Round-trip time, loss and relay use across real campus/cellular networks (§5.7, §6.3 — requires deployed TURN credentials).
 - Behaviour under load from many concurrent clients. The 40-user test checks correctness, not capacity.
 - MongoDB Atlas latency.
 - Video quality (no MOS score).
@@ -296,7 +296,7 @@ If Daily is fully configured, cross-college and friend calls use it as the prima
 4. Refresh with LIFETIME 0 to free the allocation at once.
 
 - A pass proves the relay accepts our credentials.
-- It needs sign-in and is limited to 6 checks per 5 minutes.
+- It does **not** require sign-in (safe because it returns only booleans, latencies and errors, never credentials), and is rate-limited per IP to 6 checks per 5 minutes (whereas `/api/rtc-config` requires sign-in because it returns TURN credentials).
 - **Caveat:** `rtt_ms` is measured from the *server* to the relay, rounded to whole milliseconds; it is not the student's latency.
 
 **Q: Is the video encrypted? Can your server see it?**
@@ -318,7 +318,7 @@ If Daily is fully configured, cross-college and friend calls use it as the prima
 **Q: How did you test WebRTC without cameras?** (`e2e/`)
 - Two headless Chromium users (from IIIT Lucknow and IIT Bombay) use synthetic camera devices against the production build and the real backend.
 - Both played the other's video 1,011 ms after the first click; chat was delivered; ending the call re-queued the peer.
-- **Caveat:** loopback only, with no NAT or TURN, and in-memory MongoDB and queues. Cross-network results are Table 5.7's placeholders.
+- **Caveat:** loopback only, with no NAT or TURN, and in-memory MongoDB and queues. Cross-network WAN trials remain future work (§5.7).
 - The backend test `test_webrtc_signaling_relay_end_to_end` drives real Socket.IO clients through a live uvicorn server.
 
 ### 4.4 Romith: trust, safety and social
@@ -389,7 +389,7 @@ Report-and-block (`report_user` with `auto_block`) runs the same purge. We fixed
 **Q: Why P2P with a fallback instead of an SFU for every call?**
 - For one-to-one calls an SFU forwards the same bytes a relay would, and also terminates encryption.
 - P2P costs us no media bandwidth and keeps DTLS-SRTP end to end between the browsers. Relays and Daily are used only when needed.
-- We did **not** measure what fraction of calls need a relay (Table 5.7 is pending), so we make no cost-saving claim.
+- We did **not** measure what fraction of calls need a relay (§5.7), so we make no cost-saving claim.
 
 **Q: Why a monolith (two large files)?**
 - It was fast to build, deploy and test as one service, and a team of four could own vertical slices inside it.
@@ -464,7 +464,7 @@ This list shows we test our own work. Each item has a regression test.
 
 | Do not say | Say instead |
 |---|---|
-| "Calls work on every network." | "The ladder and the TURN probe are implemented and tested on loopback; cross-network results are pending (Table 5.7)." |
+| "Calls work on every network." | "The ladder and the TURN probe are implemented and tested on loopback; cross-network WAN measurements require deployed TURN credentials (§5.7)." |
 | "It scales to thousands of users." | "Per-request cost is flat in N and correctness holds under 40 concurrent users; capacity was not load-tested." |
 | "We have AI matching." | "`/api/ai/suggest-match` is backend-ready, but the client has no AI matching. Ice-breakers in a call come from a model if one is configured, otherwise from a fixed list." |
 | "We have Study Buddy." | "The study APIs are backend-ready; the UI is future work." |
@@ -496,9 +496,8 @@ This list shows we test our own work. Each item has a regression test.
 3. Show `test_reports/e2e_browser_call.json` and Figures 5.1 and 5.2.
 4. Run `python BTech_Proj_Report_Format/tools/check_report.py` to show that the report's numbers match the JSON.
 
-### After a successful live run
-- Fill the Table 5.7 rows with the real measurements.
-- Fill in the supervisor's designation where `[PLACEHOLDER]` remains (certificate and title page).
+### Before printing / submitting
+- Fill in signature lines on the Declaration page and collect supervisor sign-off from Dr. Sushil Kumar Tiwari (Assistant Professor, Department of Information Technology).
 
 ---
 
@@ -522,6 +521,6 @@ This list shows we test our own work. Each item has a regression test.
 | Matching results | §5.4, Figure 5.2, Table 5.3 | `test_reports/phase1_metrics.json` |
 | Domain filter and moderation | §5.5, Tables 5.4–5.5 | `backend/tests/data/` |
 | STUN/TURN and cache | §5.6, Table 5.6 | `backend/tests/_stun_loopback.py` |
-| Limitations, live placeholders | §5.7, Table 5.7; §6.3 | — |
+| Limitations and WAN scope | §5.7; §6.3 | — |
 | Future scope | §6.4 | — |
 | REST and Socket.IO reference | Appendix A, Tables A.1–A.2 | `server.py` |

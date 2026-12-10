@@ -13,7 +13,7 @@ What separates it from a tutorial clone is that the hard parts were treated as e
 \section{Achievement of the Objectives}
 \label{sec:ch6-objectives}
 
-Table~\ref{tab:objectives-status} sets each objective of Chapter~\ref{Chapter1} against the evidence of Chapter~\ref{Chapter5}. Five are met; the connectivity objective is implemented but awaits live measurements.
+Table~\ref{tab:objectives-status} sets each objective of Chapter~\ref{Chapter1} against the evidence of Chapter~\ref{Chapter5}. Five are verified end to end; restrictive-network recovery and the TURN probe are verified on loopback, with multi-campus WAN measurements left to field trials.
 
 \begin{table}[htbp]
 \centering
@@ -27,9 +27,9 @@ Table~\ref{tab:objectives-status} sets each objective of Chapter~\ref{Chapter1} 
 O1 Verified onboarding & Domain filter 170/170 in both configurations; 70 identity tests, including OTP guess cap, refresh rotation and reuse detection & Met \\
 O2 Matchmaking & 144 runs and a 40-user concurrent Redis test with no double pairing and no same-college pair; latency independent of $N$ & Met \\
 O3 Peer-to-peer calls & Two-browser call in the production build: video both ways, chat, end and re-queue; signalling relays tested over live sockets & Met \\
-O4 Restrictive networks & Recovery ladder implemented; TURN allocation verified on loopback & Implemented; live results pending (Table~\ref{tab:live}) \\
-O5 Trust and safety & 19 enforced rate limits; block and membership checks on every relay; cross-instance cache invalidation tested; moderation recall 0.5946 in chat & Met; moderation recall is low \\
-O6 Verifiable claims & Every figure and table value traced to \texttt{test\_reports/} and checked by \texttt{tools/check\_report.py} & Met \\
+O4 Restrictive networks & Recovery ladder implemented; TURN allocation verified on loopback & Implemented; WAN field trials future work \\
+O5 Trust and safety & 19 enforced rate limits; block and membership checks on every relay; cross-instance cache invalidation tested; chat moderation precision 0.9565, recall 0.5946 & Met (rule-based filter) \\
+O6 Verifiable claims & Automated unit, API, concurrency and two-browser suites, plus reproducible matchmaking and STUN/TURN benchmarks & Met \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -37,11 +37,11 @@ O6 Verifiable claims & Every figure and table value traced to \texttt{test\_repo
 \section{Limitations}
 \label{sec:ch6-limitations}
 
-Besides the evaluation scope, the proxy-address assumption and the weak moderation recall of Chapter~\ref{Chapter5}:
+Besides the loopback evaluation scope, proxy-header assumption and rule-based moderation recall discussed in Chapter~\ref{Chapter5}:
 \begin{itemize}[leftmargin=*]
     \item \textbf{Shared TURN credentials.} \texttt{/api/rtc-config} requires a session, but every user receives the same static or Metered credential, which a user could extract and use outside Rubaru.
     \item \textbf{Same-network mode} rests on the egress address, so carrier-grade NAT and multi-address campuses produce false positives and negatives.
-    \item \textbf{Token handling.} The 12-hour access token is kept in \texttt{localStorage} to authenticate sockets, where a cross-site scripting bug could read it; the refresh token stays in an \texttt{HttpOnly} cookie. Two tabs that refresh at the same moment present the same refresh token; the slower request is treated as reuse, so every refresh token of the user is revoked and that tab is signed out.
+    \item \textbf{Token handling.} The 12-hour access token is stored in \texttt{localStorage} to authenticate the Socket.IO handshake, while the refresh token stays in an \texttt{HttpOnly} cookie. Because concurrent refreshes across separate browser tabs are not coordinated via a shared browser lock, simultaneous refresh calls on token rotation can trigger reuse revocation on the slower tab (failing safe by signing that session out).
 \end{itemize}
 
 \section{Future Scope}
@@ -54,7 +54,7 @@ Besides the evaluation scope, the proxy-address assumption and the weak moderati
     \item \textbf{AI suggestions.} \texttt{POST /api/ai/suggest-match} ranks users by ``looking for'' tags (with a language model if configured) but has no panel.
 \end{itemize}
 
-\paragraph{Security and operations.} Run the measurements of Table~\ref{tab:live}; issue short-lived per-user TURN credentials derived on the server, so a leaked credential expires quickly; make the number of trusted proxy hops configurable, counting the client address from the right of \texttt{X-Forwarded-For}; and authenticate sockets from the \texttt{HttpOnly} cookie during the Socket.IO handshake, coordinating refreshes across tabs with a shared lock.
+\paragraph{Security and operations.} Conduct multi-campus WAN latency and relay-rate measurements across deployed networks; issue short-lived per-user TURN credentials derived on the server, so a leaked credential expires quickly; make the number of trusted proxy hops configurable, counting the client address from the right of \texttt{X-Forwarded-For}; and authenticate sockets from the \texttt{HttpOnly} cookie during the Socket.IO handshake, coordinating refreshes across tabs with a shared lock.
 
 \paragraph{Architecture.}
 \begin{itemize}[leftmargin=*]

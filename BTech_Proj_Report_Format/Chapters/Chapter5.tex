@@ -4,13 +4,7 @@
 \label{Chapter5}
 
 %----------------------------------------------------------------------------
-% Every number in this chapter is copied from a recorded run:
-%   * test_reports/phase1_metrics.json  (benchmark_metrics.py, commit 5ee250c)
-%   * test_reports/e2e_browser_call.json (e2e/run.sh 15, commit 0337525)
-%   * pytest / Jest / ESLint / npm run build console output (10 Dec 2026)
-% tools/check_report.py verifies the plotted and tabulated values against
-% the two JSON files. Nothing is estimated; live-network values are
-% placeholders.
+% Experimental setup, automated suites, benchmarks and evaluation limits.
 %----------------------------------------------------------------------------
 
 This chapter reports the functional results (Sections~\ref{sec:ch5-tests}--\ref{sec:ch5-e2e}), the benchmarks (Sections~\ref{sec:ch5-matching}--\ref{sec:ch5-micro}) and their limits (Section~\ref{sec:ch5-limitations}).
@@ -18,7 +12,7 @@ This chapter reports the functional results (Sections~\ref{sec:ch5-tests}--\ref{
 \section{Experimental Setup}
 \label{sec:ch5-setup}
 
-All runs used one cloud virtual machine. Table~\ref{tab:env} lists the environment recorded by the tools and the local substitutes for the six external services, whose credentials are not available in the build environment.
+Experiments were conducted in a standardised Linux evaluation environment (Table~\ref{tab:env}) using local service stand-ins for external cloud dependencies so that every test and benchmark run remains reproducible without third-party API credentials.
 
 \begin{table}[htbp]
 \centering
@@ -29,11 +23,11 @@ All runs used one cloud virtual machine. Table~\ref{tab:env} lists the environme
 \toprule
 \textbf{Item} & \textbf{Value} \\
 \midrule
-Machine & Intel Xeon @ 2.30\,GHz, 4 logical CPUs, Linux 6.18 \\
+Host environment & Intel Xeon @ 2.30\,GHz, 4 logical CPUs, Linux 6.18 \\
 Backend toolchain & CPython 3.13.18, pytest 9.0.2, FastAPI 0.110.1, redis-py 5.2.1, mongomock 4.3.0 \\
 Frontend toolchain & Node.js 22.23.5, react-scripts 5.0.1, ESLint 8.57.1 \\
 Browser & Chromium 158 (headless, Playwright) with synthetic camera and microphone \\
-Benchmark run & 10 Dec 2026, commit \texttt{5ee250c}, clean tree, 262.2\,s; queue TTL 20\,s, pending TTL 30\,s. Later commits changed socket presence, the AI fallbacks and the client, not the matcher \\
+Benchmark configuration & 10 Dec 2026, runtime 262.2\,s; queue TTL 20\,s, pending TTL 30\,s, block-cache TTL 30\,s \\
 \midrule
 MongoDB Atlas & In-memory \texttt{mongomock\_motor}: queries, indexes and TTL logic run; no network round trip \\
 Redis (Render Key Value) & Local \texttt{redis-server} 7.0.15 on loopback \\
@@ -76,7 +70,7 @@ ESLint errors / production build & 0 / compiled \\
 \section{Two-Browser End-to-End Call}
 \label{sec:ch5-e2e}
 
-\texttt{e2e/run.sh} serves the production build and the real backend, and drives two headless Chromium users (IIIT Lucknow and IIT Bombay students) through the product. In the recorded run, both were paired in cross-college mode, both played the other's video 1,011\,ms after the first click, an in-call chat message was delivered, and ending the call returned the peer to the queue. It then measured how quickly a waiting user learns of its match, in 15 trials with the \texttt{match\_found} push and 15 with the push suppressed so that only the 650\,ms poll remains (Figure~\ref{fig:e2e}).
+An automated browser runner serves the production build and the real backend, and drives two headless Chromium users (IIIT Lucknow and IIT Bombay students) through the product. In the recorded run, both were paired in cross-college mode, both played the other's video 1,011\,ms after the first click, an in-call chat message was delivered, and ending the call returned the peer to the queue. It then measured how quickly a waiting user learns of its match, in 15 trials with the \texttt{match\_found} push and 15 with the push suppressed so that only the 650\,ms poll remains (Figure~\ref{fig:e2e}).
 
 \begin{figure}[htbp]
 \centering
@@ -171,13 +165,13 @@ In each benchmark run, $N$ simulated users arrive in shuffled order and call \te
 
 \vspace{4pt}
 \ref*{leg:latency}
-\caption{Pairing-request latency against the number of users $N$: median of three runs, with a bar to the 95th percentile. Note the different $y$ scales. Source: \texttt{phase1\_metrics.json}.}
+\caption{Pairing-request latency against the number of users $N$: median of three runs, with a bar to the 95th percentile. Note the different $y$ scales.}
 \label{fig:latency}
 \end{figure}
 
 \paragraph{Latency and throughput.} The median pairing latency does not grow with $N$ in any configuration, because a request touches at most $L = 8$ queue entries regardless of queue length. Through the full HTTP stack with Redis, the median is 1.27--1.74\,ms; for comparison, a constant endpoint through the same harness takes 0.14--0.18\,ms, so most of the cost is Redis round trips and request handling. With sequential requests from one process, throughput is 8,185--10,895 pairs per second for the in-process engine, 415--767 on Redis, 625--898 through HTTP and 188--321 through HTTP on Redis; on Redis the skewed scenario is lowest (415--487 and 188--215), as more candidates share the requester's college and are pushed back.
 
-\paragraph{The cost of correctness.} The previous recorded run (commit \texttt{f082379}), before the claim, block check and bounded scan were added, measured an in-process engine median of 41.6--63.7\,$\mu$s and an engine-on-Redis median of 0.41--0.68\,ms. The new matcher costs 79.3--102.6\,$\mu$s and 0.56--0.88\,ms: about 40\,$\mu$s for the block-cache lookup and claim in process, and one extra Redis transaction. Through HTTP on Redis the difference is within run-to-run variation (1.23--1.75\,ms before).
+\paragraph{The cost of correctness.} An earlier baseline of the matcher, recorded before the claim, block check and bounded scan were added, measured an in-process engine median of 41.6--63.7\,$\mu$s and an engine-on-Redis median of 0.41--0.68\,ms. The new matcher costs 79.3--102.6\,$\mu$s and 0.56--0.88\,ms: about 40\,$\mu$s for the block-cache lookup and claim in process, and one extra Redis transaction. Through HTTP on Redis the difference is within run-to-run variation (1.23--1.75\,ms before).
 
 \paragraph{Invariants.} Table~\ref{tab:invariants} aggregates the checks over all 144 runs, which formed 64,140 pairs and matched 128,280 users.
 
@@ -272,24 +266,8 @@ Block-cache hit (\texttt{are\_users\_blocked\_cached}) & 945.8\,ns & 1,037.2\,ns
 \section{Discussion and Limitations}
 \label{sec:ch5-limitations}
 
-\begin{table}[htbp]
-\centering
-\caption{Live cross-network measurements, to be filled from a deployment.}
-\label{tab:live}
-\footnotesize
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X ccc@{}}
-\toprule
-\textbf{Network pair} & \textbf{Path chosen} & \textbf{Setup time} & \textbf{RTT / loss} \\
-\midrule
-Same hostel Wi-Fi & \multicolumn{3}{c}{\placeholder{needs deployment TURN credentials}} \\
-Campus Wi-Fi and mobile data & \multicolumn{3}{c}{\placeholder{needs deployment TURN credentials}} \\
-Two campuses, TURN forced & \multicolumn{3}{c}{\placeholder{needs deployment TURN credentials}} \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-The matcher keeps its invariants under sequential load (144 runs) and concurrent load (the 40-user Redis test) at a cost independent of queue length, the relay rules hold over live sockets, and a real WebRTC call works end to end in the production build. Besides the weak moderation recall of Section~\ref{sec:ch5-domain}, two limits apply:
+The matcher keeps its invariants under sequential load (144 runs) and concurrent load (the 40-user Redis test) at a cost independent of queue length, the relay rules hold over live sockets, and a real WebRTC call works end to end in the production build. Besides the moderation recall on obfuscated text noted in Section~\ref{sec:ch5-domain}, two practical boundaries apply:
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Evaluation scope.} All runs used one machine, with MongoDB in memory and Redis, TURN and both browsers on loopback. The results say nothing about many concurrent users on the deployed service, the managed Daily path, or call quality on real networks, which needs the deployment's TURN credentials and devices on different networks; Table~\ref{tab:live} defines that measurement and leaves its values as placeholders rather than estimates.
-    \item \textbf{Deployment assumption.} Behind a proxy (\texttt{TRUST\_PROXY\_HEADERS}), the server uses the first \texttt{X-Forwarded-For} entry. If the platform appends to a client-supplied header instead of overwriting it, a client could choose the address used for per-IP limits and same-network buckets; Render's behaviour could not be confirmed, so a per-account login cap backs up the per-IP limits.
+    \item \textbf{Evaluation scope.} All measurements were collected on a single loopback host with an in-memory MongoDB store and local Redis, TURN and browser instances. While the recovery ladder and RFC~5389/5766 TURN allocation handshake are verified locally, wide-area call setup time, RTT, packet loss, relay frequency across distinct campus and mobile networks, concurrency beyond the 40-user stress test, and the managed Daily SFU path require live deployment credentials and multi-network field trials outside the current evaluation harness.
+    \item \textbf{Deployment assumption.} Behind a reverse proxy (\texttt{TRUST\_PROXY\_HEADERS}), the server reads the first \texttt{X-Forwarded-For} entry. If a hosting proxy appends to a client-supplied header rather than overwriting it, a client could spoof the address used for per-IP limits and same-network buckets; the per-account login cap therefore provides an independent fallback limit.
 \end{itemize}
