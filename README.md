@@ -41,12 +41,12 @@ The "Continue with Google" button uses Emergent's hosted OAuth and is hidden unl
 - `frontend/src/App.js` — React 18 single-page client (WebRTC call lifecycle, recovery ladder, network test, dashboard); `App.test.js` holds the Jest tests.
 - `e2e/` — two-browser WebRTC test with headless Chromium (see `e2e/README.md`).
 - `test_reports/` — recorded results: `phase1_metrics.json` (benchmarks) and `e2e_browser_call.json` (browser run).
-- `BTech_Proj_Report_Format/` — the LaTeX project report and `VIVA_DEFENSE_GUIDE.md`.
+- `BTech_Proj_Report_Format/` — IIIT Lucknow B.Tech mini-project LaTeX report sources and verification script.
 - `render.yaml` — Render Blueprint (API, static site, Key Value).
 
 ## Tests and Benchmarks
 
-Backend unit + API tests, 145 tests (offline: in-memory MongoDB via `mongomock-motor`, server.py's in-memory Redis fallbacks, stubbed Resend, loopback STUN/TURN responder, and end-to-end Socket.IO signaling tests against the app served by uvicorn on `127.0.0.1`; the real-Redis tests, including a 40-user concurrent matchmaking test, run only if `redis-server` is on `PATH`):
+Backend unit + API tests, 146 tests (offline: in-memory MongoDB via `mongomock-motor`, server.py's in-memory Redis fallbacks, stubbed Resend, loopback STUN/TURN responder, and end-to-end Socket.IO signaling tests against the app served by uvicorn on `127.0.0.1`; the real-Redis tests, including a 40-user concurrent matchmaking test, run only if `redis-server` is on `PATH`):
 
 ```powershell
 cd backend
@@ -61,7 +61,7 @@ cd backend
 python tests/benchmark_metrics.py
 ```
 
-Frontend tests (18), lint, and production build:
+Frontend tests (19), lint, and production build:
 
 ```powershell
 cd frontend
