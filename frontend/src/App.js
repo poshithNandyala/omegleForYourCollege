@@ -585,7 +585,7 @@ const LandingPage = () => {
                 { icon: Building2, text: 'Same College', color: 'bg-accent-mint' },
                 { icon: Wifi, text: 'Same Network', color: 'bg-accent-yellow' },
                 { icon: Globe, text: 'Cross College', color: 'bg-accent-lilac' },
-                { icon: Sparkles, text: 'AI Matching', color: 'bg-primary' },
+                { icon: ShieldAlert, text: 'Block & Report', color: 'bg-primary' },
                 { icon: ScreenShare, text: 'Screen Share', color: 'bg-accent-yellow' },
                 { icon: SkipForward, text: 'Instant Skip', color: 'bg-accent-mint' },
               ].map((feat, i) => (
@@ -1192,17 +1192,26 @@ const Dashboard = () => {
   const appSocketRef = useRef(null);
   const outgoingFriendCallRef = useRef(null);
 
+  const fetchStats = useCallback(async () => {
+    try {
+      const { data } = await axios.get(`${API_URL}/api/stats`);
+      setStats(data);
+    } catch (e) { }
+  }, []);
+
   useEffect(() => {
-    const fetchStats = async () => {
-      try {
-        const { data } = await axios.get(`${API_URL}/api/stats`);
-        setStats(data);
-      } catch (e) { }
-    };
     fetchStats();
     const interval = setInterval(fetchStats, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchStats]);
+
+  // Refresh the online count once this user's socket is registered, so the
+  // header does not show a count taken before the user came online.
+  useEffect(() => {
+    if (realtimeReady) {
+      fetchStats();
+    }
+  }, [realtimeReady, fetchStats]);
 
   useEffect(() => {
     outgoingFriendCallRef.current = outgoingFriendCall;
@@ -1911,26 +1920,6 @@ const ConnectTab = () => {
             Same Network uses your request IP and, when the browser exposes it, a hashed local subnet fingerprint.
             Browsers do not expose the actual WiFi SSID.
           </p>
-
-          {/* AI Suggestions */}
-          <div className="mt-8">
-            <div className="card-brutal bg-primary/10">
-              <div className="flex items-center gap-4 mb-4">
-                <Sparkles className="w-8 h-8 text-primary" strokeWidth={2.5} />
-                <h3 className="font-heading text-xl font-bold">AI-Powered Matching</h3>
-              </div>
-              <p className="text-text-secondary mb-4">
-                Let our AI find the perfect match based on your interests and goals.
-              </p>
-              <button
-                data-testid="ai-match-btn"
-                onClick={() => startMatching('cross_college')}
-                className="btn-primary w-full sm:w-auto"
-              >
-                Find AI Match
-              </button>
-            </div>
-          </div>
 
           <NetworkTestCard />
         </>
