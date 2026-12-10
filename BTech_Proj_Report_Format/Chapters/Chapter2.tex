@@ -2,6 +2,124 @@
 
 \chapter{Literature Review} %chapter title
 
-\label{Chapter2} % For referencing  use \ref{Chapter2} 
+\label{Chapter2} % For referencing  use \ref{Chapter2}
 
-Write your chapter here 
+Rubaru sits at the intersection of four bodies of work: the safety of random and anonymous video chat, media architectures for browser-based real-time communication, NAT traversal, and identity and token security for web applications. This chapter reviews each in turn, then compares representative works in Table~\ref{tab:lit-comparison} and states the research gap that motivates the design in Chapter~\ref{Chapter3}.
+
+\section{Random Video Chat: Misuse and Moderation}
+\label{sec:ch2-safety}
+
+\paragraph{The anonymous model and its failure.} Random video chat services pair strangers with no persistent identity, so the cost of misbehaving, being banned and returning is close to zero. Omegle, the best-known service of this kind, shut down in November 2023. Its founder acknowledged that the platform had been misused, including for serious crimes, and described continued operation as unsustainable; the closure followed several lawsuits against the service~\cite{cbs2023omegle}.
+
+\paragraph{Automated detection of misbehaving users.} Research on Chatroulette-style services has focused on detecting misbehaviour automatically from the video stream:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{SafeVchat}~\cite{xing2011safevchat} combines several image-based detectors, fuses their outputs with Dempster--Shafer theory into a per-user decision, introduces a motion-based skin detector, and is evaluated on real data from Chatroulette.
+    \item \textbf{Cheng et al.}~\cite{cheng2012efficient} reduce the cost of such detection with a fine-grained cascaded classifier. It drops easy-to-classify images early so that expensive feature extraction runs only on hard cases, and adds webcam-specific contextual cues such as illumination and colour.
+\end{itemize}
+Both works treat moderation as a \emph{reactive} classification problem over an anonymous user population: a detected offender can still reconnect under a new identity.
+
+\paragraph{Moderation as a platform function, and its limits.} Gillespie argues that moderation is not a peripheral clean-up task but a defining part of what platforms do, and that it rests on policy decisions that are largely invisible to users~\cite{gillespie2018custodians}. Automated text filters are also easy to evade: Hosseini et al. showed that small misspellings, such as \emph{idiot} $\rightarrow$ \emph{idiiot}, reduce the toxicity score of Google's Perspective classifier from 84\% to 20\% while preserving the abusive meaning~\cite{hosseini2017deceiving}. These results suggest that classifiers should be complemented by \emph{preventive} controls, namely accountable identities, user-initiated blocking and reporting, and rate limits, rather than relied on alone.
+
+\section{WebRTC Media Architectures}
+\label{sec:ch2-webrtc}
+
+\paragraph{The WebRTC model.} The W3C WebRTC API exposes \texttt{RTCPeerConnection} for media and data transport between browsers~\cite{w3c2024webrtc}, and the IETF defines the underlying protocol suite~\cite{rfc8825}. Session negotiation follows the JavaScript Session Establishment Protocol (JSEP): one side creates an SDP \emph{offer}, the other an \emph{answer}, and network candidates are exchanged alongside them~\cite{rfc8829}. The transport that carries these messages, the \emph{signaling channel}, is deliberately left to the application, and a persistent WebSocket connection~\cite{rfc6455} is a common choice. Runtime statistics such as the selected candidate pair, round-trip time and packet loss are exposed through \texttt{getStats()}~\cite{w3c2025webrtcstats}. Screen content can be captured with \texttt{getDisplayMedia()}~\cite{w3c2023screencapture}.
+
+\paragraph{Peer-to-peer versus server-mediated media.} In a \emph{peer-to-peer} (mesh) topology each participant sends its media directly to every other participant. For a two-party call this is the shortest possible path and requires no media server at all. In a \emph{Selective Forwarding Unit} (SFU) topology each participant sends one stream to a server, which forwards streams to the others without transcoding. SFUs scale multi-party conferences:
+\begin{itemize}[leftmargin=*]
+    \item Grozev et al. show that forwarding only the video of the most recently active speakers (``Last~N'') reduces SFU resource usage in large conferences~\cite{grozev2015lastn}.
+    \item Andr\'e et al. propose a load-testing methodology and use it to compare five open-source WebRTC SFUs~\cite{andre2018comparative}.
+\end{itemize}
+Independent of topology, Jansen et al. evaluate WebRTC's congestion control and media performance under varied network conditions. They find that WebRTC flows obtain a slightly larger share of capacity than competing TCP flows, and that performance over wireless links falls short~\cite{jansen2018performance}. Table~\ref{tab:topologies} summarises the trade-off for the one-to-one calls that Rubaru makes.
+
+\begin{table}[htbp]
+\centering
+\caption{Media paths available to a one-to-one WebRTC call.}
+\label{tab:topologies}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Path} & \textbf{Server involvement in media} & \textbf{Role in a random 1:1 chat} \\
+\midrule
+Direct P2P (host / server-reflexive candidates) & None; STUN is used only to discover addresses & Default: lowest latency and no media cost, but fails behind restrictive NATs \\
+\addlinespace
+TURN relay (relayed candidates) & Relay forwards every packet of the call & Needed when direct paths are blocked; costs relay bandwidth \\
+\addlinespace
+Managed SFU (e.g.\ Daily) & Provider-operated forwarding infrastructure & Operational fallback or alternative provider; adds an external dependency \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+For a two-party random chat, the literature and Table~\ref{tab:topologies} point to a \emph{P2P-first} design: server-mediated paths should be used only when the direct path cannot be established. Rubaru's managed provider, Daily, exposes this choice as a room property (\texttt{sfu\_switchover}) in its room-creation API~\cite{dailyRoomsAPI}.
+
+\section{NAT Traversal: STUN, TURN and ICE}
+\label{sec:ch2-nat}
+
+\paragraph{NAT behaviour.} The original STUN specification classified NATs by their mapping and filtering behaviour. In a \emph{symmetric} NAT, a different external mapping is created for each destination, so an address learned from a STUN server is useless to a third party~\cite{rfc3489}. RFC~4787 later replaced this taxonomy with behavioural requirements, the first of which is endpoint-independent mapping~\cite{rfc4787}. Ford et al. describe UDP and TCP hole punching across NATs~\cite{ford2005p2p}. Halkes and Pouwelse measured hole punching in a deployed peer-to-peer network and found that about 64\% of peers were behind a NAT or firewall that should permit it~\cite{halkes2011udp}. The remaining peers need a relay.
+
+\paragraph{STUN.} STUN messages consist of a 20-byte header (type, length, the fixed magic cookie \texttt{0x2112A442} and a 96-bit transaction ID) followed by type--length--value attributes padded to 4-byte boundaries. A Binding request returns the client's server-reflexive address. Message integrity is protected by the \texttt{MESSAGE-INTEGRITY} attribute, an HMAC-SHA1~\cite{rfc2104} computed over the message. Under the long-term credential mechanism, the HMAC key is $\mathrm{MD5}(\textit{username}:\textit{realm}:\textit{password})$ \cite{rfc5389,rfc8489}.
+
+\paragraph{TURN.} TURN extends STUN with relay allocation~\cite{rfc5766,rfc8656}:
+\begin{enumerate}[leftmargin=*]
+    \item An unauthenticated \texttt{Allocate} request is challenged with a 401 error carrying a \texttt{REALM} and a \texttt{NONCE}.
+    \item The client retries with \texttt{USERNAME}, \texttt{REALM}, \texttt{NONCE} and \texttt{MESSAGE-INTEGRITY}, and on success receives a relayed transport address.
+    \item A \texttt{Refresh} request with \texttt{LIFETIME}~$=0$ deletes the allocation.
+\end{enumerate}
+A successful authenticated Allocate is therefore direct evidence that a relay accepts a given credential.
+
+\paragraph{ICE and trickling.} ICE gathers host, server-reflexive and relayed candidates, forms prioritised candidate pairs, runs connectivity checks and nominates a working pair; an \emph{ICE restart} regathers candidates with fresh credentials on an existing session~\cite{rfc8445}. Trickle ICE sends candidates incrementally as they are discovered instead of waiting for gathering to finish~\cite{rfc8838}. As a consequence, a remote candidate may arrive before the remote session description has been applied. The WebRTC API does not accept a candidate in that state~\cite{w3c2024webrtc}, so a robust client must buffer early candidates.
+
+\paragraph{Local-address privacy.} Exposing local IP addresses through host candidates has privacy implications. RFC~8828 specifies how WebRTC implementations should handle IP addresses~\cite{rfc8828}, and an IETF draft proposes concealing local addresses behind ephemeral multicast DNS names~\cite{fablet2021mdns}. Any technique that derives information from host candidates, including the same-network fingerprint in Section~\ref{sec:ch3-network}, must therefore tolerate their absence.
+
+\section{Institutional Verification and Token Security}
+\label{sec:ch2-identity}
+
+\paragraph{Bounded communities.} Ellison et al. surveyed undergraduates and found a strong association between their use of an online social network and several forms of social capital, including bridging social capital~\cite{ellison2007benefits}. This supports the premise that a community restricted to students can be valuable rather than merely restrictive. In Rubaru the boundary is enforced by proving control of an institutional mailbox.
+
+\paragraph{Credential storage and throttling.} Provos and Mazi\`eres introduced bcrypt, an adaptive password hash whose cost factor can be raised as hardware becomes faster~\cite{provos1999bcrypt}. NIST SP~800-63B requires verifiers to limit the number of failed authentication attempts on an account~\cite{nist2017sp80063b}. This is the basis of the login lockout and OTP rate limits in Section~\ref{sec:ch4-auth}.
+
+\paragraph{Sessions and transport.} JSON Web Tokens carry signed claims in a compact form~\cite{rfc7519}. The JWT best-current-practice document recommends, among other measures, that verifiers allow only expected signing algorithms and distinguish different kinds of tokens explicitly so that one kind cannot be substituted for another~\cite{rfc8725}. Cookies marked \texttt{HttpOnly} are not exposed to page scripts, and cookies marked \texttt{Secure} are sent only over secure channels~\cite{rfc6265}. Real-time signaling is commonly carried over WebSocket~\cite{rfc6455}. When a Socket.IO server runs as several instances, a message-queue client manager (for example, Redis publish/subscribe) is needed so that events reach clients connected to any instance~\cite{pythonsocketioManagers}.
+
+\section{Comparative Analysis and Research Gap}
+\label{sec:ch2-gap}
+
+Table~\ref{tab:lit-comparison} compares the reviewed works against the concerns that a verified random video chat platform must address.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparison of representative related work and the gap each leaves for a verified random video chat platform.}
+\label{tab:lit-comparison}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.165\linewidth}>{\raggedright\arraybackslash}p{0.145\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Work} & \textbf{Area} & \textbf{Contribution} & \textbf{Gap relative to this project} \\
+\midrule
+Omegle closure~\cite{cbs2023omegle} & Anonymous random chat & Documents that sustained misuse made the anonymous model untenable & No identity binding; offenders can return at no cost \\
+\addlinespace
+SafeVchat~\cite{xing2011safevchat} & Video moderation & Fuses multiple image detectors to flag obscene users & Reactive and compute-heavy; anonymous re-entry unaddressed \\
+\addlinespace
+Cheng et al.\ \cite{cheng2012efficient} & Video moderation & Cascaded classifier lowers detection cost & Same post-hoc, anonymous setting \\
+\addlinespace
+Hosseini et al.\ \cite{hosseini2017deceiving} & Text moderation & Small perturbations defeat a toxicity classifier & Shows filters alone are insufficient; no complementary controls proposed for chat platforms \\
+\addlinespace
+Jansen et al.\ \cite{jansen2018performance} & WebRTC performance & Measures congestion control and media quality & Assumes connectivity already exists; no matching or identity \\
+\addlinespace
+Andr\'e et al.\ \cite{andre2018comparative}; Grozev et al.\ \cite{grozev2015lastn} & SFU architectures & Load-testing and selective forwarding for conferences & Multi-party focus; server media cost unnecessary for most 1:1 calls \\
+\addlinespace
+Ford et al.\ \cite{ford2005p2p}; Halkes \& Pouwelse~\cite{halkes2011udp} & NAT traversal & Hole-punching techniques; about 64\% of peers punchable & A sizeable remainder needs relays; no application-level escalation policy \\
+\addlinespace
+RFCs 5389, 5766, 8445, 8838~\cite{rfc5389,rfc5766,rfc8445,rfc8838} & Protocol standards & Define candidate discovery, relaying, checks and trickling & Specify mechanisms, not \emph{when} to restart, relay or fall back, nor how an operator verifies relay credentials \\
+\addlinespace
+Provos \& Mazi\`eres~\cite{provos1999bcrypt}; RFCs 7519, 8725~\cite{rfc7519,rfc8725}; NIST~\cite{nist2017sp80063b} & Credentials and tokens & Adaptive hashing, JWT practice, attempt throttling & General-purpose; not tied to institution-scoped matching \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Research gap.} Across the surveyed work, four needs are addressed in isolation but not together:
+\begin{enumerate}[label=\textbf{G\arabic*.}, leftmargin=*]
+    \item \textbf{Preventive identity.} Moderation research on random video chat assumes anonymous users and detects harm after it happens~\cite{xing2011safevchat,cheng2012efficient}. Binding each account to a verified institutional mailbox is a complementary, preventive control.
+    \item \textbf{Institution-aware matching.} None of the surveyed works formulates random pairing under institutional constraints, such as a cross-college mode that must never pair two students of the same institution, or a same-network mode that needs no location permission.
+    \item \textbf{An operational connectivity policy.} The standards define the mechanisms of ICE, STUN and TURN~\cite{rfc8445,rfc5389,rfc5766}. Deciding when to restart ICE, when to force relaying, when to leave WebRTC for a managed provider, and how to prove that relay credentials work is left to each application.
+    \item \textbf{Measured evidence.} A design that combines these elements must be validated end to end: matchmaking invariants under load, classification accuracy of the domain filter and the moderator, and correctness of the signaling relay.
+\end{enumerate}
+Rubaru addresses G1--G4 within a single deployable system. Chapter~\ref{Chapter3} formalises the matching and verification problems and presents the methodology, and Chapter~\ref{Chapter4} describes the implementation.

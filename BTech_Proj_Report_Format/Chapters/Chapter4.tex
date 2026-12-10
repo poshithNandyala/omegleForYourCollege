@@ -1,6 +1,419 @@
-% Chapter Template
+% Chapter 4
 
 \chapter{System Design and Implementation} % Main chapter title
 
-\label{Chapter4} 
-Write your chapter here 
+\label{Chapter4}
+
+This chapter describes how the methodology of Chapter~\ref{Chapter3} is implemented:
+\begin{itemize}[leftmargin=*]
+    \item Section~\ref{sec:ch4-stack} justifies the technology stack and deployment;
+    \item Section~\ref{sec:ch4-data} presents the data design in MongoDB and Redis;
+    \item Sections~\ref{sec:ch4-auth}--\ref{sec:ch4-other} walk through the modules;
+    \item Section~\ref{sec:ch4-ui} shows the main screens.
+\end{itemize}
+The backend is a single file, \texttt{backend/server.py} (3,372 lines). The frontend is a single React module, \texttt{frontend/src/App.js} (4,070 lines).
+
+%----------------------------------------------------------------------------
+\section{Technology Stack and Deployment}
+\label{sec:ch4-stack}
+
+Table~\ref{tab:stack} lists the main components, with versions taken from \texttt{backend/requirements.txt} and \texttt{frontend/package.json}.
+
+\begin{table}[htbp]
+\centering
+\caption{Technology stack and the reason each component was chosen.}
+\label{tab:stack}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.17\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Layer} & \textbf{Technology (version)} & \textbf{Justification} \\
+\midrule
+REST API & FastAPI 0.110.1, Pydantic 2.12.5 & Asynchronous request handling and declarative request validation (for example \texttt{EmailStr} and enumerated report reasons). \\
+\addlinespace
+Real-time signalling & python-socketio 5.16.1 & Rooms per user, acknowledgements, and a Redis manager that lets two server instances share one event space~\cite{pythonsocketioManagers}. Runs in the same ASGI process as FastAPI. \\
+\addlinespace
+ASGI server & uvicorn 0.25.0 with uvloop 0.21.0 and httptools 0.6.4 & Event loop and HTTP parser written in C for lower per-request overhead. \\
+\addlinespace
+Database & MongoDB through Motor 3.7.1 (PyMongo 4.11.3) & Schemaless documents fit evolving profile fields. Native TTL indexes expire OTPs and lockouts without cron jobs~\cite{mongodbTTL}. \\
+\addlinespace
+Shared state & Redis through redis-py 5.2.1 & Atomic list operations for the queues~\cite{redisLPOP}, key expiry for ephemeral state, and pub/sub for Socket.IO. \\
+\addlinespace
+Security & bcrypt 4.1.3, PyJWT 2.12.1 & Adaptive password hashing~\cite{provos1999bcrypt}; signed, stateless session tokens~\cite{rfc7519}. \\
+\addlinespace
+E-mail & Resend 2.27.0 & Transactional OTP delivery through an HTTPS API. \\
+\addlinespace
+Web client & React \^{}18.2.0, react-router-dom \^{}6.20.0, Tailwind CSS \^{}3.3.6 & Single-page application with client-side routing and utility-first styling. \\
+\addlinespace
+Client transport & socket.io-client \^{}4.7.2, axios \^{}1.6.2 & WebSocket-only Socket.IO transport; HTTP client with credentials. \\
+\addlinespace
+Media & Browser WebRTC API; @daily-co/daily-js \^{}0.89.1 & Native peer connections~\cite{w3c2024webrtc}, with an optional managed fallback~\cite{dailyRoomsAPI}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Deployment.} \texttt{render.yaml} defines three Render services:
+\begin{itemize}[leftmargin=*]
+    \item \texttt{rubaru-api}: a Python web service on the \texttt{standard} plan with \texttt{numInstances: 2}. It is started as \texttt{uvicorn server:app --loop uvloop --http httptools --timeout-keep-alive 75}, and its health check is \texttt{/api/health}.
+    \item \texttt{rubaru-web}: a static site built with \texttt{npm ci \&\& npm run build}. It rewrites every path to the single-page application and sets the \texttt{X-Frame-Options}, \texttt{X-Content-Type-Options} and \texttt{Referrer-Policy} headers.
+    \item \texttt{rubaru-cache}: a Render Key Value (Redis-compatible) instance that provides \texttt{REDIS\_URL} to the API.
+\end{itemize}
+When \texttt{REDIS\_URL} is not set, \texttt{server.py} falls back to in-process dictionaries for queues, pending matches, presence and rate limits. The fallback is correct only for a single instance and is used for local development and the test suite.
+
+%----------------------------------------------------------------------------
+\section{Data Design}
+\label{sec:ch4-data}
+
+\subsection{MongoDB Collections}
+
+The application lifespan hook creates 22 indexes on startup. Table~\ref{tab:mongo} lists the 12 collections, their principal fields and their indexes, and Figure~\ref{fig:er} shows how they relate. Four of the indexes are TTL indexes. MongoDB's TTL monitor deletes expired documents in a background task that runs every 60 seconds~\cite{mongodbTTL}, so a document can outlive its expiry time briefly. For that reason the OTP and verification handlers also compare \texttt{expires\_at} with the current time explicitly.
+
+\begin{table}[htbp]
+\centering
+\caption{MongoDB collections (12) and indexes (22, of which 4 are TTL). U = unique, TTL = time-to-live.}
+\label{tab:mongo}
+\scriptsize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.225\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.29\linewidth}@{}}
+\toprule
+\textbf{Collection} & \textbf{Principal fields} & \textbf{Indexes} \\
+\midrule
+\texttt{users} & user\_id, email, password\_hash, name, college, email\_verified, interests, looking\_for, bio, online, last\_seen, created\_at; picture and auth\_provider for Google sign-in & email (U); user\_id (U); college \\
+\texttt{otp\_tokens} & email, otp, expires\_at, created\_at & expires\_at (TTL 0\,s) \\
+\texttt{email\_verifications} & email, verified\_at, expires\_at & email (U); expires\_at (TTL 0\,s) \\
+\texttt{otp\_rate\_limits} & identifier (IP:e-mail), created\_at & created\_at (TTL 600\,s); identifier \\
+\texttt{login\_attempts} & identifier (IP:e-mail), attempts, last\_attempt, locked\_until, created\_at & identifier; last\_attempt (TTL 86\,400\,s) \\
+\texttt{call\_history} & call\_id, participants, mode, status, created\_at, ended\_at, duration; same\_wifi\_bucket; provider and Daily room fields & participants; created\_at \\
+\texttt{friends} & user\_id, friend\_id, created\_at (one document per direction) & (user\_id, friend\_id) (U) \\
+\texttt{messages} & message\_id, sender\_id, receiver\_id, content, created\_at & (sender\_id, receiver\_id) \\
+\texttt{blocks} & block\_id, user\_id, blocked\_user\_id, reason, created\_at & (user\_id, blocked\_user\_id) (U); user\_id; blocked\_user\_id \\
+\texttt{reports} & report\_id, reporter\_user\_id, reported\_user\_id, reason, details, call\_id, created\_at & report\_id (U); reported\_user\_id; reporter\_user\_id \\
+\texttt{moderation\_incidents} & incident\_id, user\_id, field\_name, reason, content, created\_at & incident\_id (U); user\_id \\
+\texttt{study\_sessions} & session\_id, created\_by, participants, topic, solutions, status, created\_at & none \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A \texttt{call\_history} document moves through the following statuses:
+\begin{itemize}[leftmargin=*]
+    \item random matches start as \texttt{matched} and end as \texttt{ended} or \texttt{cancelled\_before\_connect};
+    \item friend calls start as \texttt{ringing} and become \texttt{matched} or \texttt{declined}.
+\end{itemize}
+The \texttt{duration} written by \texttt{end\_call} is the value reported by the client. The unique compound indexes on \texttt{friends} and \texttt{blocks} make duplicate requests idempotent: a second block of the same user is caught as a \texttt{DuplicateKeyError} and reported as already blocked.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+    font=\footnotesize,
+    ent/.style={draw, rounded corners=2pt, fill=white, align=left, text width=3.9cm, inner sep=4pt},
+    core/.style={ent, fill=blue!6, text width=3.8cm},
+    aux/.style={ent, fill=gray!8, text width=3.6cm},
+    rel/.style={thick},
+    erel/.style={thick, dashed, gray!70!black},
+    lab/.style={font=\scriptsize, fill=white, inner sep=1pt},
+]
+\node[core] (users) at (0,0) {\textbf{users}\\[2pt]\scriptsize
+  \underline{user\_id} (U), email (U)\\ password\_hash, name\\ college (idx), interests\\ looking\_for, bio, online\\ auth\_provider, created\_at};
+
+% e-mail keyed (left)
+\node[aux] (otp)  at (-6.4, 3.3) {\textbf{otp\_tokens}\\[2pt]\scriptsize email, otp\\ expires\_at (TTL)};
+\node[aux] (ver)  at (-6.4, 1.1) {\textbf{email\_verifications}\\[2pt]\scriptsize email (U), verified\_at\\ expires\_at (TTL)};
+\node[aux] (orl)  at (-6.4,-1.1) {\textbf{otp\_rate\_limits}\\[2pt]\scriptsize identifier = IP:email\\ created\_at (TTL 10 min)};
+\node[aux] (la)   at (-6.4,-3.3) {\textbf{login\_attempts}\\[2pt]\scriptsize identifier = IP:email\\ attempts, locked\_until\\ last\_attempt (TTL 24 h)};
+
+% user_id keyed (right, top and bottom)
+\node[ent] (call) at (6.6, 3.5) {\textbf{call\_history}\\[2pt]\scriptsize \underline{call\_id}, participants[2]\\ mode, status, duration};
+\node[ent] (rep)  at (6.6, 1.1) {\textbf{reports}\\[2pt]\scriptsize \underline{report\_id}, reporter, reported\\ reason, details, call\_id};
+\node[ent] (blk)  at (6.6,-1.1) {\textbf{blocks}\\[2pt]\scriptsize \underline{block\_id}\\ (user\_id, blocked\_user\_id) (U)};
+\node[ent] (fr)   at (6.6,-3.3) {\textbf{friends}\\[2pt]\scriptsize (user\_id, friend\_id) (U)\\ one document per direction};
+\node[ent] (msg)  at (-2.2,-4.8) {\textbf{messages}\\[2pt]\scriptsize \underline{message\_id}\\ sender\_id, receiver\_id, content};
+\node[ent] (mod)  at (2.2,-4.8) {\textbf{moderation\_incidents}\\[2pt]\scriptsize \underline{incident\_id}, user\_id\\ field\_name, reason, content};
+\node[ent] (st)   at (0, 3.9) {\textbf{study\_sessions}\\[2pt]\scriptsize session\_id, created\_by\\ participants, topic, solutions};
+
+% e-mail links through one bus
+\coordinate (busx) at ($(otp.east)+(0.7,0)$);
+\draw[erel] (otp.east) -- (busx);
+\draw[erel] (ver.east) -- (ver.east -| busx);
+\draw[erel] (orl.east) -- (orl.east -| busx);
+\draw[erel] (la.east)  -- (la.east -| busx);
+\draw[erel] (busx) -- (la.east -| busx);
+\draw[erel] (users.west -| busx) -- node[lab, above]{by e-mail} (users.west);
+
+% user_id links
+\draw[rel] (users.north east) -- node[lab, sloped, above, pos=0.5]{participants (2 : N)} (call.west);
+\draw[rel] ([yshift=6pt]users.east) -- node[lab, sloped, above, pos=0.5]{reporter / reported} (rep.west);
+\draw[rel] ([yshift=-6pt]users.east) -- node[lab, sloped, below, pos=0.5]{blocker / blocked} (blk.west);
+\draw[rel] (users.south east) -- node[lab, sloped, below, pos=0.5]{N : M} (fr.west);
+\draw[rel] ([xshift=-0.9cm]users.south) -- node[lab, left]{sender / receiver} (msg.north);
+\draw[rel] ([xshift=0.9cm]users.south) -- node[lab, right]{1 : N} (mod.north);
+\draw[rel] (users.north) -- node[lab, right]{creator, participants} (st.south);
+\draw[rel, dotted] (rep.north) -- node[lab, right]{call\_id} (call.south);
+\end{tikzpicture}}
+\caption{Entity--relationship view of the MongoDB collections. Solid lines are references by \texttt{user\_id} (or \texttt{call\_id}); dashed lines are links by e-mail address, which is how the pre-registration collections relate to a user. MongoDB enforces no foreign keys; the links are maintained by the application.}
+\label{fig:er}
+\end{figure}
+
+\subsection{Redis Key Space}
+
+All Redis keys are built by \texttt{redis\_key()} under a namespace that defaults to \texttt{rubaru}, so several deployments can share one Redis instance. Table~\ref{tab:redis} lists the nine key patterns.
+
+\begin{table}[htbp]
+\centering
+\caption{Redis key patterns (namespace prefix \texttt{rubaru:} omitted).}
+\label{tab:redis}
+\scriptsize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}p{0.2\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Key pattern} & \textbf{Type / TTL} & \textbf{Purpose and commands} \\
+\midrule
+\texttt{queue:college:<slug>} & list, EXPIRE 90\,s & Same-college FIFO queue; RPUSH, LPOP, LREM. \\
+\texttt{queue:wifi:<bucket>} & list, EXPIRE 90\,s & Same-network FIFO queue. \\
+\texttt{queue:global} & list, EXPIRE 90\,s & Cross-college queue (single-college invariant, Prop.~\ref{prop:single-college}). \\
+\texttt{match:queue-state:<uid>} & JSON string, EX 90\,s & $\sigma(u)$: queue, mode, college, bucket. \\
+\texttt{match:pending:<uid>} & JSON string, EX 30\,s & $\pi(u)$: partner, call id, mode, initiator flag; consumed with GET then DEL. \\
+\texttt{call:ready:<call\_id>} & set, EX 30\,s & Readiness barrier for \texttt{call\_ready}. \\
+\texttt{presence:users} & set, no TTL & Users with a registered socket. \\
+\texttt{presence:counts} & hash, no TTL & Per-user socket counts (HINCRBY) for multi-tab presence. \\
+\texttt{rate:<key>} & counter, EXPIRE = window & Fixed-window rate limits: INCR, with EXPIRE on the first hit. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Redis also carries the Socket.IO channel \texttt{rubaru:socketio}, used by \texttt{AsyncRedisManager} for cross-instance emits.
+
+\paragraph{Block cache.} Socket relays are on the hot path (up to 600 ICE messages per minute per user are allowed), so the result of a block check is cached \emph{in process} in \texttt{block\_pair\_cache}. Keys are the sorted user pair, entries live for 30\,s, and the cache is cleared when it reaches 50,000 entries. A block or unblock updates the cache of the instance that handled it. The other instance may keep serving a stale entry for up to 30\,s. REST endpoints are not affected, because \texttt{enforce\_not\_blocked} always queries MongoDB.
+
+%----------------------------------------------------------------------------
+\section{Authentication and Verification Module}
+\label{sec:ch4-auth}
+
+\paragraph{Sign-up.} Sign-up takes three requests, implementing the model of Section~\ref{sec:ch3-verification-model}:
+\begin{enumerate}[leftmargin=*]
+    \item \texttt{POST /api/auth/send-otp}:
+    \begin{itemize}
+        \item validates the address with Eq.~\eqref{eq:valid-domain};
+        \item returns HTTP~503 if Resend is not configured;
+        \item counts the requests in \texttt{otp\_rate\_limits} for the same IP:e-mail pair over the last 10~minutes, and returns HTTP~429 from the third onwards;
+        \item deletes any earlier code, stores six digits drawn independently with \texttt{secrets.randbelow(10)}, valid for 10~minutes;
+        \item sends the e-mail through Resend in a worker thread (\texttt{asyncio.to\_thread}) so that the event loop is not blocked.
+    \end{itemize}
+    \item \texttt{POST /api/auth/verify-otp}:
+    \begin{itemize}
+        \item looks up the (e-mail, code) pair and checks its expiry;
+        \item deletes the code, so it is single-use;
+        \item upserts an \texttt{email\_verifications} record that is valid for 30~minutes.
+    \end{itemize}
+    \item \texttt{POST /api/auth/register}:
+    \begin{itemize}
+        \item re-validates the domain, rejects addresses that are already registered, and requires an unexpired verification record;
+        \item hashes the password (minimum 6 characters) with bcrypt, using a fresh salt at the library default cost of 12 (\texttt{\$2b\$12\$});
+        \item derives \texttt{college} with Eq.~\eqref{eq:college-map}, creates the user and consumes the verification record.
+    \end{itemize}
+\end{enumerate}
+
+\paragraph{Sessions.} Registration and login issue an access token (7~days) and a refresh token (30~days) as described by Eq.~\eqref{eq:jwt-accept}. Both are set as \texttt{HttpOnly} cookies~\cite{rfc6265} with matching \texttt{max\_age}. \texttt{COOKIE\_SECURE} is on by default outside development, and \texttt{SameSite} is \texttt{none} when cookies are secure and \texttt{lax} otherwise. The access token is also returned in the response body. The client stores it in \texttt{localStorage}, sends it as a \texttt{Bearer} header, and presents it in \texttt{register\_user} to authenticate its Socket.IO connection. \texttt{get\_current\_user} prefers the cookie and falls back to the header.
+
+\paragraph{Login protection.} \texttt{POST /api/auth/login} keys failures on IP:e-mail in \texttt{login\_attempts}. When the counter reaches five, the identifier is locked for 15~minutes (HTTP~429), and the lock is checked before the password. A successful login deletes the record, and the 24-hour TTL index removes idle records. The error message is the same for an unknown e-mail and a wrong password, so the endpoint does not reveal which addresses are registered.
+
+\paragraph{Google sign-in.} The legacy prototype included Google sign-in through a third-party OAuth broker (Emergent Auth). The backend callback exchanges the broker's session id for the profile, applies the same $\mathrm{Valid}(e)$ check and creates the user with \texttt{auth\_provider = google}. Because the broker is not under the project's control, the button is hidden unless the build sets \texttt{REACT\_APP\_ENABLE\_GOOGLE\_OAUTH=true}. The default build therefore offers only e-mail OTP sign-up.
+
+\paragraph{Rate limiting.} \texttt{RATE\_LIMITS} defines 17 fixed-window limits. Each is a Redis \texttt{INCR} counter whose window starts at the first hit; without Redis, an in-memory sliding window is used. Fifteen of the limits are enforced: eight REST limits (\texttt{match\_find} 240/min, \texttt{match\_cancel} 60/min, \texttt{profile\_update}, \texttt{friend\_add}, \texttt{friend\_message}, \texttt{report\_create}, \texttt{block\_create}, \texttt{turn\_check} 6 per 5~min) and seven Socket.IO limits (\texttt{socket\_register}, \texttt{socket\_friend\_call}, \texttt{socket\_offer}, \texttt{socket\_answer}, \texttt{socket\_ice} 600/min, \texttt{socket\_chat} 60/min, \texttt{socket\_screen\_share}).
+
+\paragraph{Hardening items found during this analysis.} We record three gaps for Chapter~\ref{Chapter6}:
+\begin{enumerate}[leftmargin=*]
+    \item The \texttt{auth\_send\_otp} and \texttt{auth\_login} entries exist in \texttt{RATE\_LIMITS} but are never enforced. OTP sending is limited by the MongoDB counter above, and login by the lockout.
+    \item \texttt{verify-otp} has no attempt counter, so the guessing bound of Eq.~\eqref{eq:otp-guess} grows with request throughput~\cite{nist2017sp80063b}.
+    \item Whitelisted domains outside $\Sigma$ match exactly, so a student sub-domain such as \texttt{student.nitt.edu} is rejected unless it is listed.
+\end{enumerate}
+
+%----------------------------------------------------------------------------
+\section{Matchmaking Module}
+\label{sec:ch4-matchmaking}
+
+\paragraph{Client.} The dashboard's \emph{Connect} tab offers three mode cards: \emph{Same College}, \emph{Same Network} (``best effort for campus WiFi or local LAN users'') and \emph{Cross College}. \texttt{startMatching} works as follows:
+\begin{itemize}[leftmargin=*]
+    \item In \textsf{SW} mode only, it computes the fingerprint of Algorithm~\ref{alg:fingerprint}.
+    \item It polls \texttt{POST /api/match/find} every 650\,ms until the server answers \texttt{matched}. After 60\,s it stops with ``No one is available right now''.
+    \item The \emph{Cancel} button calls \texttt{POST /api/match/cancel}, which removes the user from every queue, discards any pending match and marks a pre-connected call \texttt{cancelled\_before\_connect}.
+    \item During a call, \emph{Skip} emits \texttt{end\_call} and \texttt{skipToNext} re-enters matching in the same mode without returning to mode selection, which gives the Omegle-style next-stranger loop.
+\end{itemize}
+
+\paragraph{Server.} The endpoint first consumes $\pi(u)$ (GET then DEL) and otherwise runs \textsc{FindMatch} (Algorithm~\ref{alg:matchmaking}).
+\begin{itemize}[leftmargin=*]
+    \item A new pair creates a \texttt{call\_history} document with id \texttt{call\_<12 hex>}. In \textsf{SW} mode the document records the shared bucket in \texttt{same\_wifi\_bucket}.
+    \item The partner's public profile is returned, without its e-mail or password hash. If the partner no longer exists, the pending entry is discarded and HTTP~404 is returned.
+    \item In the matched response, \texttt{is\_initiator} is true for the requester and false for the user it popped.
+\end{itemize}
+Chapter~\ref{Chapter5} reports the measured cost of this path.
+
+%----------------------------------------------------------------------------
+\section{WebRTC Call Module}
+\label{sec:ch4-webrtc}
+
+\paragraph{Lifecycle.} The \texttt{VideoCall} component builds a call in a React effect. The effect re-runs only when the call changes or when one of the recovery flags (\texttt{forceRelay}, \texttt{providerOverride}) changes. Each run performs these steps:
+\begin{enumerate}[leftmargin=*]
+    \item resets the per-connection state (ready flags, the restart flag, the ICE buffer of Algorithm~\ref{alg:icebuffer}, statistics);
+    \item starts \texttt{GET /api/calls/session/\{id\}} and, in parallel, opens a WebSocket-only Socket.IO connection and emits \texttt{register\_user};
+    \item acquires the camera and microphone with \texttt{getUserMedia};
+    \item creates the \texttt{RTCPeerConnection} with the configuration of Section~\ref{sec:ch3-signaling} and adds the local tracks;
+    \item caps the video sender at 1.5\,Mbit/s;
+    \item arms the 12\,s watchdog, attaches the handlers and emits \texttt{call\_ready}.
+\end{enumerate}
+If the effect is re-run for a relay rebuild, an initiator re-offers immediately instead of waiting for a new readiness barrier.
+
+\paragraph{Bit-rate tuning.} After the tracks are added, the video sender's parameters are modified to cap the encoder:
+\begin{lstlisting}[language=Java, caption={Video sender tuning in \texttt{App.js} (abridged).}, label={lst:sender}]
+const senderParams = videoSender.getParameters();
+senderParams.degradationPreference = 'balanced';
+if (!senderParams.encodings || senderParams.encodings.length === 0) {
+  senderParams.encodings = [{}];
+}
+senderParams.encodings[0].maxBitrate = 1_500_000;   // 1.5 Mbit/s
+await videoSender.setParameters(senderParams);
+\end{lstlisting}
+The cap leaves headroom on shared hostel uplinks, and the \texttt{balanced} preference lets the browser trade frame rate against resolution under congestion.
+
+\paragraph{Screen sharing without renegotiation.} \texttt{toggleScreenShare} works as follows:
+\begin{enumerate}[leftmargin=*]
+    \item It captures the screen with \texttt{getDisplayMedia(\{video: \{frameRate: \{ideal: 30, max: 30\}\}, audio: false\})} and marks the track \texttt{contentHint = 'detail'}, so the encoder favours sharpness for text.
+    \item It swaps the track into the existing video sender with \texttt{RTCRtpSender.replaceTrack}~\cite{w3c2024webrtc}. Because the sender and the negotiated codec are unchanged, no new offer or answer is needed and the peer sees the screen on the same connection.
+    \item When the user stops sharing, or the browser's ``Stop sharing'' control fires \texttt{onended}, the camera track is put back the same way.
+\end{enumerate}
+A \texttt{screen\_share} Socket.IO event tells the peer, whose client then letterboxes the remote video (\texttt{object-contain}) instead of cropping it. On the Daily provider the same button calls \texttt{startScreenShare()}~\cite{w3c2023screencapture}.
+
+\paragraph{Live quality badge.} Every 3\,s the client calls \texttt{getStats()}~\cite{w3c2025webrtcstats} and computes three values:
+\begin{itemize}[leftmargin=*]
+    \item the RTT of the nominated, succeeded candidate pair;
+    \item whether that pair's local candidate is of type \texttt{relay};
+    \item the inbound video loss ratio over the last interval, $\Delta\text{lost} / (\Delta\text{lost} + \Delta\text{received})$.
+\end{itemize}
+The badge shows \emph{poor} if RTT $> 400$\,ms or loss $> 8\%$, \emph{fair} if RTT $> 200$\,ms or loss $> 3\%$, and \emph{good} otherwise. It also shows a relay indicator, so a user can see when the call is running through TURN.
+
+\paragraph{In-call chat, ice-breakers and skip.}
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Chat.} Messages use the \texttt{chat\_message} event, which is rate-limited, checked against the block cache, moderated and stored in \texttt{messages}.
+    \item \textbf{Ice-breakers.} When a match starts, the call screen fetches conversation starters from \texttt{POST /api/ai/ice-breaker}. The endpoint calls a language model through the optional \texttt{emergentintegrations} package. That package is not listed in \texttt{requirements.txt}; whenever it is missing, unconfigured or failing, the endpoint returns three fixed starters instead.
+    \item \textbf{Calls to friends.} Friends can call each other directly through \texttt{friend\_call\_invite}, \texttt{friend\_call\_accept} and \texttt{friend\_call\_decline}. The invite is refused unless the two users are friends and not blocked.
+\end{itemize}
+
+\paragraph{Daily provider.} When the session endpoint selects Daily (Section~\ref{sec:ch3-arch}), the server creates a room through the Daily REST API~\cite{dailyRoomsAPI} with these settings: name \texttt{rubaru-<suffix>}, \texttt{privacy: private}, expiry after 30~minutes, \texttt{enable\_screenshare} and \texttt{sfu\_switchover: 0.5}. It returns the room URL and a meeting token, and the client joins with a Daily call object instead of building a peer connection.
+
+%----------------------------------------------------------------------------
+\section{Network Diagnostics: \texttt{/api/turn-check}}
+\label{sec:ch4-turncheck}
+
+A misconfigured or exhausted TURN account fails silently: calls work on open networks and fail only behind strict NATs, which is exactly where TURN is needed. \texttt{GET /api/turn-check} therefore makes the server itself perform real protocol handshakes against the configured ICE servers. It implements the binary message format of RFC~5389~\cite{rfc5389} and the TURN Allocate exchange of RFC~5766~\cite{rfc5766} directly over sockets, with no external STUN library.
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Message format.} Each message has a 20-byte header: type, length, the magic cookie \texttt{0x2112A442} and a random 96-bit transaction id. Attributes are TLV-encoded and padded to 4 bytes.
+    \item \textbf{STUN probe.} A Binding request (\texttt{0x0001}) that expects a Binding success response (\texttt{0x0101}).
+    \item \textbf{TURN probe.} Four steps, all on \emph{one} connection, because the server binds its nonce to the connection:
+    \begin{enumerate}
+        \item An unauthenticated Allocate (\texttt{0x0003}) with \texttt{REQUESTED-TRANSPORT} = 17 (UDP).
+        \item The expected 401 response, which supplies \texttt{REALM} and \texttt{NONCE}.
+        \item An authenticated Allocate carrying \texttt{USERNAME}, \texttt{REALM}, \texttt{NONCE} and a \texttt{MESSAGE-INTEGRITY} attribute. This is HMAC-SHA1~\cite{rfc2104} under the long-term key $K = \mathrm{MD5}(\textit{username}:\textit{realm}:\textit{credential})$. The HMAC is computed over a header whose length already counts the 24-byte integrity attribute, as the RFC requires.
+        \item A Refresh (\texttt{0x0004}) with \texttt{LIFETIME} = 0, which releases the allocation so that health checks do not consume relay quota.
+    \end{enumerate}
+    A success response to the authenticated Allocate (\texttt{0x0103}) proves that the relay accepts the deployment's credentials.
+    \item \textbf{Transports and limits.} UDP, TCP (\texttt{?transport=tcp}) and TLS (\texttt{turns:}) are supported, with default ports 3478 and 5349. Each probe has a 5\,s timeout. The first 2 STUN URLs and the first 6 TURN URLs are probed concurrently, and the endpoint is limited to 6 calls per 5~minutes per IP.
+    \item \textbf{Response.} The response contains \texttt{checker\_version} (4), the credential source (Metered or static), \texttt{turn\_working}, \texttt{stun\_working}, and a per-URL result with round-trip time, detail and a remediation hint.
+\end{itemize}
+
+\paragraph{Client network test.} The dashboard's \texttt{NetworkTestCard} combines this server check with two browser-side probes. Each probe gathers ICE candidates through a data channel (\texttt{rubaru-network-test}, 9\,s timeout), the first with \texttt{iceTransportPolicy = all} and the second with \texttt{relay}. The card then reports three results:
+\begin{itemize}[leftmargin=*]
+    \item a direct path (a server-reflexive or peer-reflexive candidate);
+    \item a relay path reachable from this device (a relay candidate);
+    \item TURN credentials accepted by the server-side allocation.
+\end{itemize}
+Students can therefore see before a call whether their hostel network will need the relay.
+
+%----------------------------------------------------------------------------
+\section{Trust and Moderation Module}
+\label{sec:ch4-safety}
+
+\paragraph{Text moderation.} \texttt{content\_is\_disallowed} lower-cases the text and collapses whitespace, then checks three rules in order:
+\begin{enumerate}[leftmargin=*]
+    \item two blocking regular expressions, one for severe harm (for example threats and sexual exploitation terms) and one for a short profanity list;
+    \item only when \texttt{forbid\_contact} is set, contact-detail patterns: ten-digit numbers, e-mail addresses, and Instagram, Telegram, Snapchat, WhatsApp or Discord handles;
+    \item a spam heuristic: at least 30 characters made of at most 4 distinct characters.
+\end{enumerate}
+The filter is applied to in-call chat and friend messages without the contact rule, and to profile names and bios on update, with the contact rule for bios. A violation is rejected with an explanatory message and recorded in \texttt{moderation\_incidents}. Because chat runs without the contact rule, phone numbers and handles \emph{can} be sent in chat. Word-boundary regular expressions also miss obfuscated spellings, as predicted by~\cite{hosseini2017deceiving}. Chapter~\ref{Chapter5} quantifies both effects.
+
+\paragraph{Blocking.} \texttt{POST /api/safety/block} is rate-limited (30 per hour) and rejects self-blocks.
+\begin{itemize}[leftmargin=*]
+    \item It inserts the directed block record and sets the pair in the block cache.
+    \item It removes \emph{both} users from every matchmaking queue and discards their pending matches, so the pair is not paired again by an in-flight poll.
+    \item During a call, the \emph{Block} button calls this endpoint and then ends the call.
+    \item \texttt{DELETE /api/safety/block/\{id\}} removes the record and the cache entry. The \emph{Profile} tab lists blocked users and offers \emph{Unblock}.
+\end{itemize}
+
+\paragraph{Reporting.} \texttt{POST /api/safety/report} (10 per hour) stores the reason, free-text details and the call id. The reason is one of \texttt{harassment}, \texttt{hate}, \texttt{spam}, \texttt{sexual\_content}, \texttt{violence}, \texttt{impersonation} or \texttt{other}. The in-call report dialog always sets \texttt{auto\_block}, so reporting also blocks the user and ends the call. Unlike the explicit block endpoint, the auto-block path does not clear queues or pending matches.
+
+\paragraph{Where $B$ is enforced.} The predicate $B_{uv} = 0$ is checked at these points:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{from MongoDB}: the call-session endpoint, friend add, friend messages and ice-breakers;
+    \item \textbf{through the cache}: \texttt{call\_ready}, \texttt{friend\_call\_invite}, and the \texttt{offer}, \texttt{answer}, \texttt{ice\_candidate}, \texttt{chat\_message} and \texttt{screen\_share} relays.
+\end{itemize}
+Reports are stored for review, but there is no administrator console in this release. Review tooling is future work (Chapter~\ref{Chapter6}).
+
+%----------------------------------------------------------------------------
+\section{Other Modules}
+\label{sec:ch4-other}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Friends and direct messages.} \texttt{POST /api/friends/add} creates the friendship in both directions immediately; there is no request/accept step. It is rate-limited (20 per 10~minutes) and refused across a block. Direct messages are allowed only between friends. They are moderated, stored, and pushed to the receiver's Socket.IO room as \texttt{friend\_message}.
+    \item \textbf{History and profile.} The \emph{History} tab lists past calls (\texttt{GET /api/calls/history}). The \emph{Profile} tab edits interests, ``looking for'' tags (networking, love, co-founder, study buddy) and the bio.
+    \item \textbf{Operations.}
+    \begin{itemize}
+        \item \texttt{GET /api/health} is Render's health check. It reports \texttt{healthy} or \texttt{degraded} from MongoDB and Redis reachability, along with the online-user count and the TURN and Daily configuration.
+        \item \texttt{GET /api/rtc-config} returns the ICE configuration.
+        \item \texttt{GET /api/stats} returns aggregate user, online and call counts.
+    \end{itemize}
+    \item \textbf{Backend-only endpoints.} Five endpoints are implemented in the backend (and appear in the route-inventory test) but have no screen in the web client, so Chapter~\ref{Chapter6} reports them as future work:
+    \begin{itemize}
+        \item \texttt{POST /api/ai/suggest-match};
+        \item \texttt{GET /api/users/\{user\_id\}};
+        \item the three study-session endpoints \texttt{/api/study/create-session}, \texttt{/api/study/\{id\}/join} and \texttt{/api/study/\{id\}/solution}.
+    \end{itemize}
+\end{itemize}
+
+%----------------------------------------------------------------------------
+\section{User Interface}
+\label{sec:ch4-ui}
+
+The interface uses a high-contrast design with thick borders and offset shadows, implemented with Tailwind CSS. The figures below show the five screens that make up the main user journey. Screenshots must be captured from a live deployment with a camera and two accounts, which this build environment cannot provide; each figure therefore names the image file it expects and is replaced automatically when that file is added to \texttt{Images/}.
+
+\screenshotplaceholder{landing.png}{Landing page: the product statement (verified college students, cross-campus matching) and the sign-up and log-in entry points.}{fig:ui-landing}
+
+\screenshotplaceholder{otp_signup.png}{Sign-up with college e-mail: a non-academic domain is rejected, a six-digit OTP is sent, and the account is created after verification.}{fig:ui-signup}
+
+\screenshotplaceholder{dashboard_network_test.png}{Dashboard: the three matching modes (Same College, Same Network, Cross College) and the network test card reporting direct-path, relay-path and server-verified TURN status.}{fig:ui-dashboard}
+
+\screenshotplaceholder{video_call_chat.png}{Active video call: remote and local video, quality badge with relay indicator, in-call chat, ice-breakers, screen share, and the Skip, Add Friend, Report and Block controls.}{fig:ui-call}
+
+\screenshotplaceholder{safety_report_block.png}{Safety dialog: choosing one of the seven report reasons with optional details; submitting also blocks the user and ends the call.}{fig:ui-safety}
+
+\section{Implementation Summary}
+\label{sec:ch4-summary}
+
+Table~\ref{tab:impl-summary} summarises the size of the implementation, with every count taken from the repository at the commit evaluated in this report.
+
+\begin{table}[htbp]
+\centering
+\caption{Implementation summary.}
+\label{tab:impl-summary}
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Item} & \textbf{Count} \\
+\midrule
+Backend source, \texttt{server.py} (lines) & 3,372 \\
+Frontend source, \texttt{App.js} (lines) & 4,070 \\
+REST routes / Socket.IO event handlers & 33 / 13 \\
+MongoDB collections / indexes (TTL) & 12 / 22 (4) \\
+Redis key patterns & 9 \\
+Rate-limit definitions / enforced & 17 / 15 \\
+Whitelisted domains / curated college names & 116 / 108 \\
+Backend tests (pytest) / frontend tests (Jest) & 113 / 13 \\
+\bottomrule
+\end{tabular}
+\end{table}

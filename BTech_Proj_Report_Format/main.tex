@@ -13,10 +13,69 @@
 \usepackage{pgfplots}  
 \usetikzlibrary{patterns}
 \usepackage{emptypage}
+% --- Standard packages added for the Rubaru report (loaded before hyperref) ---
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{enumitem}
 \usepackage{hyperref}
 \usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
 \usepackage[square,numbers]{natbib}
 \bibliographystyle{abbrvnat}
+
+% --- Report helpers -----------------------------------------------------------
+% Highlighted marker for facts that could not be verified from the repository
+% (e.g. the supervisor's exact designation). Search the PDF for "PLACEHOLDER".
+\newcommand{\placeholder}[1]{\textcolor{red!70!black}{\textbf{[PLACEHOLDER: #1]}}}
+
+% \screenshotplaceholder{filename}{caption}{label}
+% Includes Images/<filename> (give the extension, e.g. landing.png) when the
+% file exists; otherwise draws a framed placeholder box so pdflatex never
+% fails on a missing screenshot.
+\newcommand{\screenshotplaceholder}[3]{%
+  \begin{figure}[htbp]
+    \centering
+    \IfFileExists{Images/#1}{%
+      \includegraphics[width=0.9\linewidth,height=0.42\textheight,keepaspectratio]{Images/#1}%
+    }{%
+      \setlength{\fboxsep}{0pt}%
+      \fbox{\parbox[c][5.2cm][c]{0.86\linewidth}{\centering
+        {\large\textbf{[PLACEHOLDER: Screenshot]}}\\[6pt]
+        \small Capture this screen from a live deployment and save it as\\[2pt]
+        \texttt{Images/\detokenize{#1}}}}%
+    }
+    \caption{#2}
+    \label{#3}
+  \end{figure}%
+}
+
+% Theorem-like environments (LaTeX kernel \newtheorem; no extra package).
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{proposition}{Proposition}[chapter]
+\newtheorem{corollary}{Corollary}[chapter]
+\newtheorem{remark}{Remark}[chapter]
+\newenvironment{proof}{\par\noindent\textit{Proof.}\ }{\hfill$\square$\par\medskip}
+
+% Code listings (ASCII only).
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{green!40!black}\itshape,
+  stringstyle=\color{red!50!black},
+  frame=single,
+  rulecolor=\color{black!40},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  captionpos=b,
+  xleftmargin=2pt,
+  xrightmargin=2pt
+}
 
 \begin{document}
 
@@ -29,6 +88,12 @@
     \pagestyle{plain} 
 
     \tableofcontents
+
+    \listoffigures
+
+    \listoftables
+
+    \listofalgorithms
 
     \cleardoublepage
 
