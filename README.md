@@ -1,30 +1,115 @@
 # Rubaru
 
-**Rubaru** — random video chat for verified college students. Match instantly with students from campuses across India. Chat, video call, skip anytime. College email only — no bots, no fakes, no creeps.
+**Verified cross-campus video networking for college students.**  
+Match face-to-face in seconds with students from your own campus or across India—gated by college-email OTP verification, backed by server-enforced safety, and engineered for multi-instance scale.
 
-Built with React, FastAPI, MongoDB, Redis, Socket.IO, and WebRTC. (The prototype was developed under the code name *CampusLink*; user-facing and API identity is now Rubaru. REST paths and Socket.IO event names are unchanged.)
+**Live App:** [omegleforyourcollege.onrender.com](https://omegleforyourcollege.onrender.com/)
 
-## Call Features
+---
 
-- Random matching by college, network, or cross-college, with an Omegle-style **Next** button that skips straight into the next match (the skipped peer is auto-requeued too).
-- **Screen sharing** on desktop browsers (WebRTC `replaceTrack`, no renegotiation; Daily screen tracks on the fallback provider).
-- STUN-first connectivity with an automatic recovery ladder: ICE restart → TURN-only relay rebuild → Daily managed fallback, so strict campus NATs/firewalls still connect.
-- Live connection-quality badge (RTT + packet loss via `getStats`) and relay indicator.
-- In-call chat with unread counters, AI ice breakers, friend calls, block/report safety tools.
+## Why Rubaru?
 
-## Local Run
+Anonymous random video chat is spontaneous, but zero accountability leads to bots and abuse. Professional networks and meeting links are accountable, but never spontaneous. **Rubaru** combines instant random matching (`Next` skips straight to a new peer) with campus-level identity and server-side safety:
 
-Backend:
+- **College-Email Gate:** Only Indian academic domains (`.ac.in`, `.edu.in`, `.ernet.in`, and 116+ whitelisted institute domains) can register, verified with a 6-digit one-time code.
+- **Identity Privacy:** Matched peers see your name, college, bio, and interests—never your email address.
+- **Peer-to-Peer Media:** Video and audio stream directly between browsers over WebRTC (`DTLS-SRTP`), never recorded or stored on our servers.
+
+---
+
+## Core Features
+
+| Area | What Is Implemented |
+| :--- | :--- |
+| **Authentication & Recovery** | College-domain label validation, 6-digit Resend OTP signup, `bcrypt` password hashing, brute-force lockouts, 12h JWT access tokens (`tv` session versioning), 30d single-use rotating refresh tokens with reuse detection, and OTP-verified **Forgot Password** (`/forgot-password`) with full session revocation. Optional Google OAuth (`REACT_APP_ENABLE_GOOGLE_OAUTH=true`). |
+| **Matchmaking** | Three modes: **Same College**, **Same Network** (egress `/24` + hashed local subnet fingerprint), and **Cross-College**. Instant `Next` skip automatically re-queues the skipped peer. |
+| **Video, Audio & Screen Share** | Up to 720p30 capture, `RTCRtpSender.replaceTrack` desktop screen sharing without renegotiation, live RTT & packet-loss badge via `getStats()`, and a 10-second pre-call **Connection Test** (`/api/turn-check`). |
+| **Connectivity Recovery** | Automatic forward-only recovery ladder on strict campus NATs: **STUN (P2P)** → **ICE Restart** → **Forced TURN Relay** → optional **Daily SFU** fallback. |
+| **Safety & Moderation** | One-click **Block** and **Report** (auto-blocks, purges matching queues, invalidates cross-server block caches over Redis pub/sub, enforced across 8 server checkpoints), context-aware text moderation (blocking contact info in bios), and **22 named rate limits**. |
+| **Social & Study** | In-call text chat with conversation starters, direct friend adding, friend DMs and direct calls, and call history. (Backend study-session and AI-ranked suggestion APIs are also exposed.) |
+
+---
+
+## System Architecture
+
+Render runs two identical stateless API instances behind a reverse proxy. All ephemeral state lives in **Redis** and all durable records live in **MongoDB Atlas**, while media flows directly peer-to-peer.
+
+```mermaid
+flowchart LR
+    A["Student A Browser (React 18)"] <-->|"Encrypted Video/Audio (WebRTC P2P)"| B["Student B Browser (React 18)"]
+    A <-->|"HTTPS + Socket.IO"| API["FastAPI + python-socketio (x2 Instances)"]
+    B <-->|"HTTPS + Socket.IO"| API
+    API <-->|"Queues, Claims, Presence, Rate Limits, Pub/Sub"| R[("Redis")]
+    API <-->|"Users, Calls, Blocks, Reports, Tokens"| M[("MongoDB Atlas")]
+    API -->|"OTP & Reset Emails"| RS["Resend"]
+    A -.->|"Strict NAT Fallback"| TURN["STUN / TURN (optional Daily SFU)"]
+    B -.->|"Strict NAT Fallback"| TURN
+```
+
+### Tech Stack
+
+| Layer | Technology | Role in Rubaru |
+| :--- | :--- | :--- |
+| **Frontend** | React 18, Tailwind CSS, Framer Motion, Axios, `socket.io-client` | Single-page client, WebRTC call lifecycle, automatic 401 refresh deduplication, connection test |
+| **Backend** | FastAPI, `python-socketio` (ASGI), Uvicorn | 36 REST endpoints and 13 Socket.IO events in one async process |
+| **Shared Live State** | Redis (`redis.asyncio`, `AsyncRedisManager`) | Atomic matchmaking claims, readiness barriers, cross-server Socket.IO routing, block-cache invalidation, rate limits |
+| **Database** | MongoDB Atlas (`motor`) | Users, call history, friends, DMs, blocks, reports, moderation incidents, and TTL-indexed OTP/reset/refresh tokens |
+| **Media & Email** | Browser WebRTC, STUN/TURN, Daily (optional), Resend | Encrypted P2P media, RFC 5389/5766 TURN allocation verification, transactional OTP & password-reset emails |
+
+---
+
+## Key Engineering Highlights
+
+1. **Double-Booking-Free Distributed Matching:** Each `POST /api/match/find` scans at most `MATCH_SCAN_LIMIT = 8` queue entries and reserves a partner in a single atomic Redis transaction (`claim_match_queue_state`). Simultaneous arrivals are resolved by a waiting-user repair step, and partners are notified immediately via `match_found` push (with `650 ms` polling fallback).
+2. **Race-Free Call Setup & NAT Traversal:** A Redis `call_ready` barrier ensures WebRTC offers only fire after both peers open media and attach listeners, while early ICE candidates are queued and flushed in order. On strict campus Wi-Fi, a forward-only watchdog ladder escalates through ICE restart and TURN relay, backed by `/api/turn-check` verifying real TURN allocations.
+3. **Token & Reset Security:** Refresh tokens are single-use `HttpOnly` cookies; replaying an already-rotated token revokes every session for that user. Password resets store HMAC-SHA256-hashed OTPs (`db.password_reset_tokens`), prevent email enumeration, cap wrong guesses at `5`, clear prior login lockouts, and bump `token_version` (`tv`) to invalidate all existing access and refresh tokens immediately.
+
+---
+
+## Repository Layout
+
+```text
+├── backend/
+│   ├── server.py                         # FastAPI + Socket.IO app (36 REST routes, 13 socket events)
+│   ├── .env.example                      # Backend environment template
+│   ├── requirements.txt                  # Production dependencies
+│   ├── requirements-dev.txt              # Test & benchmark dependencies
+│   └── tests/
+│       ├── test_rubaru_unit_and_api.py   # 149 unit, API, security, signaling, and Redis tests
+│       ├── benchmark_metrics.py          # Matchmaking, moderation, cache & STUN/TURN benchmarks
+│       └── _stun_loopback.py             # Loopback STUN/TURN responder for offline verification
+├── frontend/
+│   ├── src/App.js                        # React SPA (Auth, Dashboard, VideoCall, Friends, History, Profile)
+│   ├── src/App.test.js                   # 22 Jest + React Testing Library tests
+│   └── package.json
+├── e2e/                                  # Headless Chromium two-browser WebRTC E2E test (e2e/run.sh)
+├── test_reports/                         # Recorded benchmark & two-browser E2E JSON outputs
+└── render.yaml                           # Render Blueprint (API x2, Static Web, Redis Key Value)
+```
+
+---
+
+## Local Development Setup
+
+### Prerequisites
+- **Python 3.13+** and **Node.js 18+**
+- **MongoDB** connection string (or Atlas cluster) and **Resend** API key for live email OTPs
+- Optional: **Redis** (`REDIS_URL` — if unset in `APP_ENV=development`, `server.py` uses built-in in-memory fallbacks)
+
+### 1. Start the Backend
 
 ```powershell
 cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+copy .env.example .env   # Fill in MONGO_URL, JWT_SECRET, RESEND_API_KEY, RESEND_FROM
 uvicorn server:app --host 0.0.0.0 --port 8001 --reload
 ```
 
-Frontend:
+> **Development note:** Placeholder domains `test.edu.in` and `college.ac.in` are accepted only when `APP_ENV=development`. Set `REACT_APP_ENABLE_GOOGLE_OAUTH=true` in `frontend/.env` to display the optional Google sign-in button.
+
+### 2. Start the Frontend
 
 ```powershell
 cd frontend
@@ -32,36 +117,22 @@ npm install
 npm start
 ```
 
-The "Continue with Google" button uses Emergent's hosted OAuth and is hidden unless `REACT_APP_ENABLE_GOOGLE_OAUTH=true` is set in `frontend/.env` (the backend `/api/auth/google/callback` route is unchanged). The placeholder signup domains `test.edu.in` and `college.ac.in` are only accepted when `APP_ENV=development`.
+The frontend runs on `http://localhost:3000` and defaults its API/Socket URL to `http://<current-browser-host>:8001` (override via `REACT_APP_BACKEND_URL`), supporting same-LAN multi-device testing out of the box (use HTTPS on mobile devices for camera/mic permissions).
 
-## Repository Layout
+---
 
-- `backend/server.py` — FastAPI + python-socketio ASGI app (34 REST routes, 13 Socket.IO events, MongoDB via Motor, Redis queues and pub/sub).
-- `backend/tests/` — pytest suite (`test_rubaru_unit_and_api.py`), test fixtures, loopback STUN/TURN responder and `benchmark_metrics.py`.
-- `frontend/src/App.js` — React 18 single-page client (WebRTC call lifecycle, recovery ladder, network test, dashboard); `App.test.js` holds the Jest tests.
-- `e2e/` — two-browser WebRTC test with headless Chromium (see `e2e/README.md`).
-- `test_reports/` — recorded results: `phase1_metrics.json` (benchmarks) and `e2e_browser_call.json` (browser run).
-- `BTech_Proj_Report_Format/` — IIIT Lucknow B.Tech mini-project LaTeX report sources and verification script.
-- `render.yaml` — Render Blueprint (API, static site, Key Value).
+## Testing & Benchmarks
 
-## Tests and Benchmarks
-
-Backend unit + API tests, 146 tests (offline: in-memory MongoDB via `mongomock-motor`, server.py's in-memory Redis fallbacks, stubbed Resend, loopback STUN/TURN responder, and end-to-end Socket.IO signaling tests against the app served by uvicorn on `127.0.0.1`; the real-Redis tests, including a 40-user concurrent matchmaking test, run only if `redis-server` is on `PATH`):
+**Backend (`pytest`, 149 tests):**  
+Runs offline using `mongomock-motor`, in-memory Redis fallbacks, stubbed Resend, a loopback STUN/TURN responder, and a live `uvicorn` ASGI server for WebSocket signaling tests. (6 Redis-specific tests require `redis-server` on `PATH` and skip cleanly otherwise.)
 
 ```powershell
 cd backend
 pip install -r requirements-dev.txt
-python -m pytest tests -v
+python -m pytest -v
 ```
 
-Phase 1 benchmarks (writes measured metrics to `test_reports/phase1_metrics.json`):
-
-```powershell
-cd backend
-python tests/benchmark_metrics.py
-```
-
-Frontend tests (19), lint, and production build:
+**Frontend (22 Jest tests, ESLint, production build):**
 
 ```powershell
 cd frontend
@@ -70,86 +141,28 @@ npx eslint src --ext .js,.jsx
 npm run build
 ```
 
-Two-browser end-to-end call (Linux/macOS shell; builds the frontend, starts the backend with an in-memory database, and writes `test_reports/e2e_browser_call.json`):
+**Two-Browser WebRTC E2E (Linux/macOS):**
 
 ```bash
 e2e/run.sh 15
 ```
 
-## Same-Network Testing
+**Performance Benchmarks:**
 
-1. Start the backend on `0.0.0.0:8001`.
-2. Start the frontend with `HOST=0.0.0.0`.
-3. Open the app from another device using `http://<your-laptop-ip>:3000`.
-4. The frontend now defaults to `http://<current-browser-host>:8001`, so LAN clients no longer point back to their own `localhost`.
-5. Same-network matching is derived from the request IP and, when the browser exposes it, a hashed local subnet fingerprint.
+```powershell
+cd backend
+python tests/benchmark_metrics.py
+```
 
-Important:
+---
 
-- For real camera/microphone access on mobile browsers, use HTTPS in anything beyond simple localhost desktop testing.
-- STUN-only WebRTC is fine on the same LAN, but production internet calling should use a TURN relay.
-- Browsers do not expose the actual WiFi SSID. No pure web app can truthfully read SSID without a native wrapper or managed device agent.
+## Deployment (Render Blueprint)
 
-## Production Notes
+[render.yaml](render.yaml) deploys `rubaru-api` (2 Python instances), `rubaru-web` (React static site), and `rubaru-cache` (Redis Key Value) with `autoDeployTrigger: commit`.
 
-- Set a strong `JWT_SECRET`.
-- Set `COOKIE_SECURE=true` and `COOKIE_SAMESITE=none` behind HTTPS.
-- Configure `TURN_URL`, `TURN_USERNAME`, and `TURN_CREDENTIAL`. In `APP_ENV=production`, matching is blocked until TURN is configured.
-- Configure `REDIS_URL`. In `APP_ENV=production`, the backend fails startup if Redis is required but unavailable.
-- If you deploy behind a reverse proxy, set `TRUST_PROXY_HEADERS=true` so same-WiFi bucketing and per-IP rate limits use the forwarded client IP. The server takes the first `X-Forwarded-For` hop, so this is only safe when the proxy overwrites that header rather than appending to a client-supplied one; verify this for your platform. Per-account login caps do not depend on the client IP.
-- Sessions use a 12-hour access token and a 30-day refresh token that rotates on every use (`POST /api/auth/refresh`); presenting an already-used refresh token revokes all of that user's sessions.
-- Realtime signaling, matchmaking queues, pending matches, online presence, rate limits, reports, and moderation counters can all be shared through Redis.
+1. Create a **Render Blueprint** from this repository.
+2. Configure secrets in Render: `MONGO_URL`, `RESEND_API_KEY`, `RESEND_FROM`, `CORS_ORIGINS`, `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` (or `METERED_APP_NAME` + `METERED_API_KEY`), and optional `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `EMERGENT_LLM_KEY`.
+3. Set `REACT_APP_BACKEND_URL` on `rubaru-web` to the `rubaru-api` URL, and allow Render egress IPs in **MongoDB Atlas Network Access**.
+4. Verify `/api/health` returns `database_connected: true`, `redis_connected: true`, and `turn_enabled: true`.
 
-## Deployment
-
-Recommended setup:
-
-- Frontend static site on Render
-- Backend web service on Render
-- MongoDB Atlas for the database
-
-Why this fits this repo:
-
-- React builds to static files cleanly.
-- FastAPI + Socket.IO runs well as a long-lived web service.
-- Render supports Blueprint-based multi-service deploys from a monorepo.
-
-Important production constraint:
-
-- Provision Redis and TURN before launch.
-- After Redis is enabled, matchmaking and Socket.IO signaling can run across multiple backend instances.
-- The included `render.yaml` provisions a Render Key Value instance and wires its connection string into `REDIS_URL`.
-
-### Render Deploy
-
-This repo includes [render.yaml](render.yaml) for a Render Blueprint deployment (`rubaru-api` web service, `rubaru-web` static site, `rubaru-cache` Key Value instance).
-
-1. Push the repo to GitHub.
-2. In Render, create a new Blueprint from the repo.
-3. During setup, provide secret values for:
-   - `MONGO_URL`
-   - `ADMIN_EMAIL`
-   - `ADMIN_PASSWORD`
-   - `RESEND_API_KEY`
-   - `RESEND_FROM`
-   - `EMERGENT_LLM_KEY`
-   - `TURN_URL`
-   - `TURN_USERNAME`
-   - `TURN_CREDENTIAL`
-   - `CORS_ORIGINS`
-4. Create the backend service first or note its public URL.
-5. Set frontend `REACT_APP_BACKEND_URL` to your backend URL, for example `https://rubaru-api.onrender.com`.
-6. Add your Render-to-Atlas access in MongoDB Atlas Network Access.
-7. Redeploy both services after env vars are set.
-
-### Atlas Checklist
-
-- Confirm the cluster is active, not paused.
-- Add the source IP/range allowed to connect, or temporarily allow `0.0.0.0/0` only for initial testing.
-- Verify the DB user credentials match the `MONGO_URL`.
-
-### Before Real Traffic
-
-- Verify `/api/health` reports `database_connected: true`, `redis_connected: true`, and `turn_enabled: true`.
-- Keep moderation collections (`reports`, `blocks`, `moderation_incidents`) monitored from your admin tooling.
-- Test calls from different networks, not just the same LAN, before opening access broadly.
+> **Production defaults:** `REQUIRE_REDIS_IN_PRODUCTION=true`, `REQUIRE_TURN_IN_PRODUCTION=true`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=none`, and `TRUST_PROXY_HEADERS=true`.
