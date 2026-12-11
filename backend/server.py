@@ -111,6 +111,12 @@ MATCH_QUEUE_TTL_SECONDS = int(os.environ.get("MATCH_QUEUE_TTL_SECONDS", "20"))
 # Upper bound on queue entries one FindMatch call inspects before giving up and
 # waiting, so a long run of stale or incompatible entries cannot stall a request.
 MATCH_SCAN_LIMIT = int(os.environ.get("MATCH_SCAN_LIMIT", "8"))
+# What a student wants to talk about. Each search carries one purpose and the
+# purpose is part of the queue key, so students are only ever paired with
+# others who chose the same purpose. "general" keeps older clients working.
+MATCH_PURPOSES = ("general", "study", "career", "projects")
+DEFAULT_MATCH_PURPOSE = "general"
+MatchPurpose = Literal["general", "study", "career", "projects"]
 ACCESS_TOKEN_TTL_MINUTES = int(os.environ.get("ACCESS_TOKEN_TTL_MINUTES", "720"))
 REFRESH_TOKEN_TTL_DAYS = int(os.environ.get("REFRESH_TOKEN_TTL_DAYS", "30"))
 OTP_MAX_VERIFY_ATTEMPTS = int(os.environ.get("OTP_MAX_VERIFY_ATTEMPTS", "5"))
@@ -513,6 +519,7 @@ class UserUpdate(APIModel):
 
 class ConnectRequest(APIModel):
     mode: Literal["same_college", "same_wifi", "cross_college"]
+    purpose: MatchPurpose = DEFAULT_MATCH_PURPOSE
     wifi_identifier: Optional[str] = Field(default=None, max_length=128)
     network_fingerprint: Optional[str] = Field(default=None, max_length=128)
 
@@ -596,16 +603,25 @@ def user_room(user_id: str) -> str:
     return f"user:{user_id}"
 
 
+def normalize_match_purpose(value: Optional[str]) -> str:
+    return value if value in MATCH_PURPOSES else DEFAULT_MATCH_PURPOSE
+
+
 def queue_key_for(
     mode: str,
     college: Optional[str] = None,
     wifi: Optional[str] = None,
+    purpose: Optional[str] = DEFAULT_MATCH_PURPOSE,
 ) -> str:
+    """One queue per (purpose, mode, bucket). Because the purpose is part of
+    the key, the scan, claim and repair steps never see a candidate who chose
+    a different purpose."""
+    purpose_fragment = normalize_match_purpose(purpose)
     if mode == "same_college":
-        return redis_key("queue", "college", normalize_queue_fragment(college))
+        return redis_key("queue", purpose_fragment, "college", normalize_queue_fragment(college))
     if mode == "same_wifi":
-        return redis_key("queue", "wifi", normalize_queue_fragment(wifi))
-    return redis_key("queue", "global")
+        return redis_key("queue", purpose_fragment, "wifi", normalize_queue_fragment(wifi))
+    return redis_key("queue", purpose_fragment, "global")
 
 
 def match_queue_state_key(user_id: str) -> str:
@@ -1140,12 +1156,14 @@ async def set_match_queue_state(
     mode: str,
     college: str = "",
     wifi: str = "",
+    purpose: str = DEFAULT_MATCH_PURPOSE,
 ) -> None:
     state = {
         "queue": queue,
         "mode": mode,
         "college": college,
         "wifi": wifi,
+        "purpose": normalize_match_purpose(purpose),
     }
     if redis_client is None:
         match_queue_states[user_id] = state
@@ -1213,10 +1231,12 @@ async def remove_user_from_queues(user_id: str) -> None:
 
 async def create_match(user1: Dict[str, str], user2: Dict[str, str]) -> Dict[str, Any]:
     call_id = f"call_{uuid.uuid4().hex[:12]}"
+    purpose = normalize_match_purpose(user1.get("purpose"))
     call_doc: Dict[str, Any] = {
         "call_id": call_id,
         "participants": [user1["user_id"], user2["user_id"]],
         "mode": user1["mode"],
+        "purpose": purpose,
         "status": "matched",
         "created_at": utcnow(),
     }
@@ -1230,6 +1250,7 @@ async def create_match(user1: Dict[str, str], user2: Dict[str, str]) -> Dict[str
             "matched_user_id": user1["user_id"],
             "call_id": call_id,
             "mode": user1["mode"],
+            "purpose": purpose,
             "is_initiator": False,
             "created_at": utcnow().isoformat(),
         },
@@ -1238,6 +1259,7 @@ async def create_match(user1: Dict[str, str], user2: Dict[str, str]) -> Dict[str
         "matched_user_id": user2["user_id"],
         "call_id": call_id,
         "mode": user1["mode"],
+        "purpose": purpose,
         "is_initiator": True,
         "created_at": utcnow().isoformat(),
     }
@@ -1316,12 +1338,18 @@ async def is_compatible_candidate(
     return not await are_users_blocked_cached(user_id, candidate_id)
 
 
-def match_party(user_id: str, state: Dict[str, str], fallback_mode: str) -> Dict[str, str]:
+def match_party(
+    user_id: str,
+    state: Dict[str, str],
+    fallback_mode: str,
+    fallback_purpose: str = DEFAULT_MATCH_PURPOSE,
+) -> Dict[str, str]:
     return {
         "user_id": user_id,
         "mode": state.get("mode", fallback_mode),
         "college": state.get("college", ""),
         "wifi": state.get("wifi", ""),
+        "purpose": state.get("purpose") or fallback_purpose,
     }
 
 
@@ -1369,6 +1397,7 @@ async def claim_waiting_partner(
     mode: str,
     college: str,
     wifi: str,
+    purpose: str = DEFAULT_MATCH_PURPOSE,
 ) -> Optional[Dict[str, Any]]:
     """Repair step for a user who is already waiting. Two users can both find
     an empty queue and enqueue at the same moment; neither would ever pop the
@@ -1400,13 +1429,15 @@ async def claim_waiting_partner(
             return None  # someone just paired us; the pending match will arrive
         partner_state = await claim_match_queue_state(candidate_id)
         if partner_state is None:
-            await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
+            await set_match_queue_state(
+                user_id, queue=queue, mode=mode, college=college, wifi=wifi, purpose=purpose
+            )
             return None
         await remove_queue_entries(queue, user_id)
         await remove_queue_entries(queue, candidate_id)
         match = await create_match(
-            match_party(user_id, own_state, mode),
-            match_party(candidate_id, partner_state, mode),
+            match_party(user_id, own_state, mode, purpose),
+            match_party(candidate_id, partner_state, mode, purpose),
         )
         await clear_match_queue_state(user_id)
         await clear_match_queue_state(candidate_id)
@@ -1419,8 +1450,10 @@ async def find_match(
     mode: Literal["same_college", "same_wifi", "cross_college"],
     college: str,
     wifi: str,
+    purpose: str = DEFAULT_MATCH_PURPOSE,
 ) -> Optional[Dict[str, Any]]:
-    queue = queue_key_for(mode, college=college, wifi=wifi)
+    purpose = normalize_match_purpose(purpose)
+    queue = queue_key_for(mode, college=college, wifi=wifi, purpose=purpose)
     current_state = await get_match_queue_state(user_id)
 
     if queue_state_is_claimed(current_state):
@@ -1429,15 +1462,20 @@ async def find_match(
     if current_state:
         current_queue = current_state.get("queue")
         if current_queue == queue:
-            await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
+            await set_match_queue_state(
+                user_id, queue=queue, mode=mode, college=college, wifi=wifi, purpose=purpose
+            )
             if redis_client is not None:
                 await redis_client.expire(queue, MATCH_QUEUE_TTL_SECONDS)
-            return await claim_waiting_partner(user_id, queue, mode, college, wifi)
+            return await claim_waiting_partner(user_id, queue, mode, college, wifi, purpose)
+        # A different mode, bucket or purpose: leave the old queue first.
         await remove_user_from_queues(user_id)
 
     partner = await scan_queue_for_partner(user_id, queue, mode, college)
     if partner is None:
-        await set_match_queue_state(user_id, queue=queue, mode=mode, college=college, wifi=wifi)
+        await set_match_queue_state(
+            user_id, queue=queue, mode=mode, college=college, wifi=wifi, purpose=purpose
+        )
         await enqueue_user(user_id, queue)
         return None
 
@@ -1448,8 +1486,9 @@ async def find_match(
             "mode": mode,
             "college": college,
             "wifi": wifi,
+            "purpose": purpose,
         },
-        match_party(candidate_id, candidate_state, mode),
+        match_party(candidate_id, candidate_state, mode, purpose),
     )
     await clear_match_queue_state(candidate_id)
     return match
@@ -3238,7 +3277,7 @@ async def find_match_endpoint(data: ConnectRequest, request: Request):
 
     current_match = await get_pending_match(user_id)
     if not current_match:
-        current_match = await find_match(user_id, data.mode, college, wifi)
+        current_match = await find_match(user_id, data.mode, college, wifi, purpose=data.purpose)
         if current_match:
             # Wake the waiting partner at once instead of at its next poll.
             # Polling stays as the fallback if this event is lost.
@@ -3267,6 +3306,7 @@ async def find_match_endpoint(data: ConnectRequest, request: Request):
         "call_id": current_match["call_id"],
         "matched_user": matched_user,
         "is_initiator": current_match["is_initiator"],
+        "purpose": normalize_match_purpose(current_match.get("purpose")),
     }
 
 @app.post("/api/match/cancel")
@@ -3387,6 +3427,38 @@ Return JSON: {{"matches": [{{"name": "...", "reason": "short reason"}}]}}"""
             "error": "AI analysis unavailable"
         }
 
+# Conversation starters for each match purpose, used when no AI key is set
+# (and as the fallback when the AI call fails).
+MATCH_PURPOSE_TOPICS = {
+    "general": "anything: campus life, hobbies and making friends",
+    "study": "studying: subjects, doubts and exam preparation",
+    "career": "careers: internships, placements and interviews",
+    "projects": "projects: hackathons, teammates and startup ideas",
+}
+FALLBACK_ICE_BREAKERS = {
+    "general": [
+        "What's your favorite spot on campus?",
+        "Any exciting projects you're working on?",
+        "What got you interested in your field?",
+    ],
+    "study": [
+        "Which subject are you preparing for right now?",
+        "What's one topic you could explain to someone else?",
+        "How do you usually plan for exams?",
+    ],
+    "career": [
+        "Are you looking for an internship or a full-time role?",
+        "Which roles or companies are you aiming for?",
+        "What has helped you most in interview preparation?",
+    ],
+    "projects": [
+        "What are you building, or hoping to build?",
+        "Which skills is your team missing right now?",
+        "Any hackathons coming up that you're interested in?",
+    ],
+}
+
+
 @app.post("/api/ai/ice-breaker")
 async def get_ice_breaker(request: Request):
     """Get AI-generated ice breaker suggestions"""
@@ -3404,12 +3476,9 @@ async def get_ice_breaker(request: Request):
     if not other_user:
         raise HTTPException(status_code=404, detail="User not found")
     await enforce_not_blocked(user["user_id"], other_user_id)
-    
-    fallback_ice_breakers = [
-        "What's your favorite spot on campus?",
-        "Any exciting projects you're working on?",
-        "What got you interested in your field?",
-    ]
+
+    purpose = normalize_match_purpose(body.get("purpose"))
+    fallback_ice_breakers = list(FALLBACK_ICE_BREAKERS[purpose])
     llm = load_llm_chat_classes()
     if llm is None:
         return {"ice_breakers": fallback_ice_breakers}
@@ -3428,8 +3497,9 @@ async def get_ice_breaker(request: Request):
 
 User 1: {user.get('name')} from {user.get('college')}, interests: {user.get('interests', [])}
 User 2: {other_user.get('name')} from {other_user.get('college')}, interests: {other_user.get('interests', [])}
+They both chose to talk about: {MATCH_PURPOSE_TOPICS[purpose]}.
 
-Give 3 short, fun conversation starters."""
+Give 3 short, fun conversation starters on that topic."""
         
         response = await chat.send_message(UserMessage(text=prompt))
         

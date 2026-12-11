@@ -10,7 +10,7 @@ import {
   Sparkles, Send, X, Check, Loader2, ChevronRight,
   ShieldAlert, Ban, Flag, Bell, Radio,
   SkipForward, ScreenShare, ScreenShareOff, Activity,
-  ArrowLeft, Eye, EyeOff
+  ArrowLeft, Eye, EyeOff, MessagesSquare, Rocket
 } from 'lucide-react';
 
 const trimTrailingSlash = (value) => value.replace(/\/+$/, '');
@@ -39,6 +39,34 @@ export const formatCallDuration = (seconds) => {
 };
 
 const MATCH_FOUND_EVENT = 'rubaru:match_found';
+
+// What a student is here for. Each search uses one purpose and the server
+// only pairs students who chose the same one (backend MATCH_PURPOSES).
+export const MATCH_PURPOSES = [
+  { id: 'general', label: 'General Chat', desc: 'Make friends and talk about anything', icon: MessagesSquare },
+  { id: 'study', label: 'Study Together', desc: 'Subjects, doubts and exam prep', icon: BookOpen },
+  { id: 'career', label: 'Career & Placements', desc: 'Internships, interviews and career advice', icon: Briefcase },
+  { id: 'projects', label: 'Projects & Startups', desc: 'Teammates for projects, hackathons and ideas', icon: Rocket },
+];
+export const DEFAULT_MATCH_PURPOSE = 'general';
+const MATCH_PURPOSE_STORAGE_KEY = 'rubaru_match_purpose';
+
+export const getMatchPurpose = (value) => MATCH_PURPOSES.find((option) => option.id === value) || null;
+export const normalizeMatchPurpose = (value) => (getMatchPurpose(value) ? value : DEFAULT_MATCH_PURPOSE);
+
+const readStoredMatchPurpose = () => {
+  try {
+    return normalizeMatchPurpose(window.localStorage.getItem(MATCH_PURPOSE_STORAGE_KEY));
+  } catch (error) {
+    return DEFAULT_MATCH_PURPOSE;
+  }
+};
+
+const storeMatchPurpose = (value) => {
+  try {
+    window.localStorage.setItem(MATCH_PURPOSE_STORAGE_KEY, value);
+  } catch (error) { }
+};
 const SOCKET_URL = API_URL.replace('https://', 'wss://').replace('http://', 'ws://');
 const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -2011,9 +2039,66 @@ const NetworkTestCard = () => {
 };
 
 // Connect Tab
+// Single-choice purpose picker (an ARIA radio group: Tab reaches the chosen
+// option, arrow keys move the choice).
+const PurposePicker = ({ value, onChange }) => {
+  const optionRefs = useRef([]);
+
+  const handleKeyDown = (event, index) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    if (!step) {
+      return;
+    }
+    event.preventDefault();
+    const nextIndex = (index + step + MATCH_PURPOSES.length) % MATCH_PURPOSES.length;
+    onChange(MATCH_PURPOSES[nextIndex].id);
+    optionRefs.current[nextIndex]?.focus();
+  };
+
+  return (
+    <div
+      role="radiogroup"
+      aria-labelledby="purpose-heading"
+      className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4"
+    >
+      {MATCH_PURPOSES.map((option, index) => {
+        const selected = option.id === value;
+        return (
+          <button
+            key={option.id}
+            ref={(element) => { optionRefs.current[index] = element; }}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected ? 0 : -1}
+            data-testid={`purpose-${option.id}`}
+            onClick={() => onChange(option.id)}
+            onKeyDown={(event) => handleKeyDown(event, index)}
+            className={`relative flex min-h-[128px] w-full flex-col items-start gap-2 border-2 border-border p-4 text-left transition-all sm:p-5
+              ${selected ? 'bg-primary shadow-brutal' : 'bg-surface hover:-translate-y-0.5 hover:shadow-brutal'}`}
+          >
+            {selected && (
+              <span className="absolute right-3 top-3 flex h-6 w-6 items-center justify-center rounded-full border-2 border-border bg-surface">
+                <Check className="h-3.5 w-3.5" strokeWidth={3} />
+              </span>
+            )}
+            <option.icon className="h-7 w-7" strokeWidth={2.5} />
+            <span className="pr-6 font-heading text-base font-bold leading-tight sm:text-lg">{option.label}</span>
+            <span className={`text-xs leading-snug sm:text-sm ${selected ? 'text-text-primary' : 'text-text-secondary'}`}>
+              {option.desc}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
 const ConnectTab = () => {
   const { user } = useAuth();
   const [mode, setMode] = useState(null);
+  const [purpose, setPurpose] = useState(readStoredMatchPurpose);
+  const [activePurpose, setActivePurpose] = useState(null);
   const [matching, setMatching] = useState(false);
   const [matchedUser, setMatchedUser] = useState(null);
   const [callId, setCallId] = useState(null);
@@ -2025,6 +2110,13 @@ const ConnectTab = () => {
   const pollNowRef = useRef(null);
   const isCancelledRef = useRef(false);
   const modeRef = useRef(null);
+  const purposeRef = useRef(null);
+
+  const choosePurpose = (value) => {
+    const nextPurpose = normalizeMatchPurpose(value);
+    setPurpose(nextPurpose);
+    storeMatchPurpose(nextPurpose);
+  };
 
   const clearPendingPoll = () => {
     if (pollTimeoutRef.current) {
@@ -2069,12 +2161,15 @@ const ConnectTab = () => {
     },
   ];
 
-  const startMatching = async (selectedMode) => {
+  const startMatching = async (selectedMode, selectedPurpose = purpose) => {
+    const searchPurpose = normalizeMatchPurpose(selectedPurpose);
     clearPendingPoll();
     isCancelledRef.current = false;
     setMatchError('');
     setMode(selectedMode);
     modeRef.current = selectedMode;
+    purposeRef.current = searchPurpose;
+    setActivePurpose(searchPurpose);
     setMatching(true);
     const networkFingerprint = selectedMode === 'same_wifi'
       ? await deriveSameNetworkFingerprint()
@@ -2089,6 +2184,7 @@ const ConnectTab = () => {
       try {
         const requestBody = {
           mode: selectedMode,
+          purpose: searchPurpose,
         };
 
         if (networkFingerprint) {
@@ -2104,6 +2200,7 @@ const ConnectTab = () => {
           setMatchedUser(data.matched_user);
           setCallId(data.call_id);
           setIsInitiator(Boolean(data.is_initiator));
+          setActivePurpose(normalizeMatchPurpose(data.purpose || searchPurpose));
           setMatching(false);
           setInCall(true);
           return;
@@ -2161,6 +2258,8 @@ const ConnectTab = () => {
     setMatching(false);
     setMode(null);
     modeRef.current = null;
+    purposeRef.current = null;
+    setActivePurpose(null);
     setSkipNotice('');
   };
 
@@ -2170,14 +2269,17 @@ const ConnectTab = () => {
     setCallId(null);
     setMode(null);
     modeRef.current = null;
+    purposeRef.current = null;
+    setActivePurpose(null);
     setIsInitiator(false);
     setSkipNotice('');
   };
 
   // Omegle-style skip: drop the current call and requeue instantly in the
-  // same mode, without bouncing back to mode selection.
+  // same mode and purpose, without bouncing back to mode selection.
   const skipToNext = (reason) => {
     const currentMode = modeRef.current;
+    const currentPurpose = purposeRef.current || purpose;
     setInCall(false);
     setMatchedUser(null);
     setCallId(null);
@@ -2193,8 +2295,10 @@ const ConnectTab = () => {
         ? 'They moved on. Finding you someone new...'
         : 'Skipped. Finding your next match...'
     );
-    void startMatching(currentMode);
+    void startMatching(currentMode, currentPurpose);
   };
+
+  const activePurposeInfo = getMatchPurpose(activePurpose);
 
   if (inCall && matchedUser) {
     return (
@@ -2202,6 +2306,7 @@ const ConnectTab = () => {
         matchedUser={matchedUser}
         callId={callId}
         mode={mode}
+        purpose={activePurpose}
         isInitiator={isInitiator}
         onEndCall={endCall}
         onSkip={skipToNext}
@@ -2231,8 +2336,18 @@ const ConnectTab = () => {
           {skipNotice && (
             <p className="mb-2 font-bold text-secondary">{skipNotice}</p>
           )}
+          {activePurposeInfo && (
+            <div
+              data-testid="matching-purpose"
+              className="mb-3 inline-flex items-center gap-2 border-2 border-border bg-surface px-3 py-1.5 text-sm font-bold shadow-brutal"
+            >
+              <activePurposeInfo.icon className="h-4 w-4" strokeWidth={2.5} />
+              {activePurposeInfo.label}
+            </div>
+          )}
           <p className="mb-8 text-sm text-text-secondary sm:text-base">
             Looking for someone in {mode === 'same_college' ? user?.college : mode === 'same_wifi' ? 'your network' : 'other colleges'}
+            {activePurposeInfo ? ' who also chose this purpose' : ''}
           </p>
 
           <button
@@ -2245,13 +2360,23 @@ const ConnectTab = () => {
         </div>
       ) : (
         <>
-          <h2 className="mb-6 font-heading text-2xl font-black sm:text-3xl">Choose Connection Mode</h2>
-
           {matchError && (
             <div className="bg-red-100 border-2 border-red-500 p-4 mb-6 text-red-700">
               {matchError}
             </div>
           )}
+
+          <section className="mb-8">
+            <p className="mb-1 text-xs font-bold uppercase tracking-[0.24em] text-text-secondary">Step 1</p>
+            <h2 id="purpose-heading" className="font-heading text-2xl font-black sm:text-3xl">What are you here for?</h2>
+            <p className="mb-5 mt-1 text-sm text-text-secondary sm:text-base">
+              Pick one. You will only be matched with students who picked the same.
+            </p>
+            <PurposePicker value={purpose} onChange={choosePurpose} />
+          </section>
+
+          <p className="mb-1 text-xs font-bold uppercase tracking-[0.24em] text-text-secondary">Step 2</p>
+          <h2 className="mb-6 font-heading text-2xl font-black sm:text-3xl">Choose Connection Mode</h2>
 
           <div className="grid gap-4 md:grid-cols-3 md:gap-6">
             {connectionModes.map((connMode) => (
@@ -2284,8 +2409,11 @@ const ConnectTab = () => {
 };
 
 // Video Call Component
-const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }) => {
+const VideoCall = ({ matchedUser, callId, mode, purpose, isInitiator, onEndCall, onSkip }) => {
   const { user } = useAuth();
+  // Friend calls skip the matcher, so they carry no purpose.
+  const purposeInfo = mode === 'friend' ? null : getMatchPurpose(purpose);
+  const purposeId = purposeInfo?.id;
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -2376,9 +2504,11 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
   useEffect(() => {
     const fetchIceBreakers = async () => {
       try {
-        const { data } = await axios.post('/api/ai/ice-breaker', {
-          other_user_id: matchedUser.user_id
-        });
+        const requestBody = { other_user_id: matchedUser.user_id };
+        if (purposeId) {
+          requestBody.purpose = purposeId;
+        }
+        const { data } = await axios.post('/api/ai/ice-breaker', requestBody);
         if (typeof data.ice_breakers === 'string') {
           setIceBreakers(data.ice_breakers.split('\n').filter(s => s.trim()));
         } else {
@@ -2387,7 +2517,7 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
       } catch (e) { }
     };
     fetchIceBreakers();
-  }, [matchedUser]);
+  }, [matchedUser, purposeId]);
 
   useEffect(() => {
     if (!chatOpen) {
@@ -3545,7 +3675,7 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
           />
           <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-transparent to-black/70 pointer-events-none" />
           <div className="absolute left-3 right-3 top-3 z-10 flex flex-col gap-3 sm:left-4 sm:right-4 sm:top-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex max-w-full items-center gap-3 rounded-[24px] border-2 border-white/30 bg-surface/82 px-4 py-3 text-text-primary backdrop-blur-xl sm:max-w-[70%]">
+            <div className="flex max-w-full items-center gap-3 rounded-[24px] border-2 border-white/30 bg-surface/90 px-4 py-3 text-text-primary backdrop-blur-xl sm:max-w-[70%]">
               <div className="flex h-11 w-11 items-center justify-center rounded-full bg-primary font-heading text-lg font-black text-text-primary">
                 {remoteInitial}
               </div>
@@ -3583,6 +3713,15 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
                   Sharing screen
                 </div>
               )}
+              {purposeInfo && (
+                <div
+                  data-testid="call-purpose"
+                  className="flex items-center gap-2 rounded-full border border-white/20 bg-black/60 px-3 py-1.5 text-xs font-bold text-white backdrop-blur-xl"
+                >
+                  <purposeInfo.icon className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  {purposeInfo.label}
+                </div>
+              )}
             </div>
           </div>
 
@@ -3593,7 +3732,7 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
 
           {!remoteVideoReady && (
             <div className="absolute inset-0 flex items-center justify-center bg-black/35 backdrop-blur-[2px]">
-              <div className="max-w-sm border-2 border-border bg-surface/88 px-6 py-5 text-center shadow-brutal">
+              <div className="max-w-sm border-2 border-border bg-surface/90 px-6 py-5 text-center shadow-brutal">
                 <p className="font-heading text-xl font-bold mb-2">Getting {matchedUser.name}&apos;s video ready</p>
                 <p className="text-sm text-text-secondary">{callStatus}</p>
               </div>
@@ -3616,31 +3755,10 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
           </div>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
-          <div className="border-2 border-border bg-gradient-to-r from-surface/90 via-white/75 to-accent-lilac/35 p-5 shadow-brutal backdrop-blur-xl">
-            <div>
-              <p className="mb-2 text-xs font-bold uppercase tracking-[0.24em] text-text-secondary">Conversation Momentum</p>
-              <h3 className="font-heading text-2xl font-bold">Keep it flowing without dead air.</h3>
-              <p className="mt-2 max-w-2xl text-sm text-text-secondary">
-                Use the prompts, keep chat open, and start talking before the video fully stabilizes.
-              </p>
-            </div>
-            {iceBreakers.length > 0 && (
-              <div className="mt-4 flex flex-wrap gap-3">
-                {iceBreakers.slice(0, 4).map((ib, i) => (
-                  <button
-                    key={i}
-                    onClick={() => setNewMessage(ib)}
-                    className="rounded-full border-2 border-border bg-accent-lilac/80 px-4 py-2 text-left text-sm font-medium transition-all hover:-translate-y-0.5 hover:shadow-brutal"
-                  >
-                    {ib}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-4 gap-2 rounded-none border-2 border-border bg-surface/84 px-3 py-3 shadow-brutal backdrop-blur-xl sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-3 sm:px-4 sm:py-4">
+        {/* Controls sit right under the video; the prompts follow. Side by side,
+            the control row left the prompts a few pixels wide. */}
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-4 gap-2 rounded-none border-2 border-border bg-surface/85 px-3 py-3 shadow-brutal backdrop-blur-xl sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-3 sm:px-4 sm:py-4">
             <button
               data-testid="toggle-mute-btn"
               onClick={toggleMute}
@@ -3744,6 +3862,33 @@ const VideoCall = ({ matchedUser, callId, mode, isInitiator, onEndCall, onSkip }
             >
               <PhoneOff strokeWidth={2.5} />
             </button>
+          </div>
+
+          <div className="border-2 border-border bg-gradient-to-r from-surface/90 via-white/75 to-accent-lilac/35 p-5 shadow-brutal backdrop-blur-xl">
+            <div>
+              <p className="mb-2 text-xs font-bold uppercase tracking-[0.24em] text-text-secondary">Conversation Momentum</p>
+              <h3 className="font-heading text-2xl font-bold">
+                {purposeInfo ? `You both chose ${purposeInfo.label}.` : 'Keep it flowing without dead air.'}
+              </h3>
+              <p className="mt-2 max-w-2xl text-sm text-text-secondary">
+                {purposeInfo
+                  ? 'The prompts below fit that purpose. Keep chat open and start talking before the video fully stabilizes.'
+                  : 'Use the prompts, keep chat open, and start talking before the video fully stabilizes.'}
+              </p>
+            </div>
+            {iceBreakers.length > 0 && (
+              <div className="mt-4 flex flex-wrap gap-3">
+                {iceBreakers.slice(0, 4).map((ib, i) => (
+                  <button
+                    key={i}
+                    onClick={() => setNewMessage(ib)}
+                    className="rounded-full border-2 border-border bg-accent-lilac/80 px-4 py-2 text-left text-sm font-medium transition-all hover:-translate-y-0.5 hover:shadow-brutal"
+                  >
+                    {ib}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -4195,6 +4340,9 @@ const HistoryTab = () => {
                   <h3 className="font-bold">{call.other_user?.name || 'Unknown'}</h3>
                   <p className="text-sm text-text-secondary">
                     {call.other_user?.college} • {modeLabels[call.mode]?.label}
+                    {call.mode !== 'friend' && getMatchPurpose(call.purpose) && (
+                      <> • {getMatchPurpose(call.purpose).label}</>
+                    )}
                   </p>
                 </div>
               </div>

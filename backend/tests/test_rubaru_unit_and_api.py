@@ -502,7 +502,7 @@ def find(user_id, mode, college, wifi=""):
 def test_first_user_waits_second_user_pairs_same_college():
     assert find("u1", "same_college", "IIIT Lucknow") is None
     queue = server.queue_key_for("same_college", college="IIIT Lucknow")
-    assert queue == "rubaru:queue:college:iiit-lucknow"
+    assert queue == "rubaru:queue:general:college:iiit-lucknow"
     assert server.matching_queues[queue] == ["u1"]
 
     match = find("u2", "same_college", "IIIT Lucknow")
@@ -848,7 +848,7 @@ def run_with_redis(redis_url, scenario):
 def test_redis_queue_pairing_pending_handoff_and_namespacing(redis_url):
     async def scenario(redis):
         assert await server.find_match("u1", "same_college", "IIIT Lucknow", "") is None
-        queue = "rubaru:queue:college:iiit-lucknow"
+        queue = "rubaru:queue:general:college:iiit-lucknow"
         assert await redis.lrange(queue, 0, -1) == [b"u1"]
         assert 0 < await redis.ttl(queue) <= server.MATCH_QUEUE_TTL_SECONDS
         assert 0 < await redis.ttl("rubaru:match:queue-state:u1") <= server.MATCH_QUEUE_TTL_SECONDS
@@ -868,10 +868,11 @@ def test_redis_cross_college_exclusion(redis_url):
     async def scenario(redis):
         assert await server.find_match("a1", "cross_college", "IIIT Lucknow", "") is None
         assert await server.find_match("a2", "cross_college", "IIIT Lucknow", "") is None
-        assert await redis.lrange("rubaru:queue:global", 0, -1) == [b"a1", b"a2"]
+        queue = server.queue_key_for("cross_college")
+        assert await redis.lrange(queue, 0, -1) == [b"a1", b"a2"]
         match = await server.find_match("b1", "cross_college", "IIT Bombay", "")
         assert match["matched_user_id"] == "a1"
-        assert await redis.lrange("rubaru:queue:global", 0, -1) == [b"a2"]
+        assert await redis.lrange(queue, 0, -1) == [b"a2"]
 
     run_with_redis(redis_url, scenario)
 
@@ -1269,7 +1270,7 @@ def test_redis_concurrent_arrivals_pair_everyone_exactly_once(redis_url):
 
 def test_redis_waiting_repair_and_claim(redis_url):
     async def scenario(redis):
-        queue = "rubaru:queue:college:iiit-lucknow"
+        queue = "rubaru:queue:general:college:iiit-lucknow"
         for user_id in ("u1", "u2"):
             await server.set_match_queue_state(user_id, queue=queue, mode="same_college",
                                                college="IIIT Lucknow", wifi="")
@@ -1626,3 +1627,182 @@ def test_reset_password_updates_credentials_revokes_sessions_and_clears_lockout(
     new_login = api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "NewPassword2!"})
     assert new_login.status_code == 200
     assert api.get("/api/auth/me", headers=bearer(new_login.json()["access_token"])).status_code == 200
+
+
+# --------------------------------------------------------------------------- #
+# 19. Match purposes: students are only paired with the same purpose
+# --------------------------------------------------------------------------- #
+
+def find_for(user_id, mode, college, purpose, wifi=""):
+    return run(server.find_match(user_id, mode, college, wifi, purpose=purpose))
+
+
+def test_purpose_list_default_and_unknown_values():
+    assert server.MATCH_PURPOSES == ("general", "study", "career", "projects")
+    assert server.DEFAULT_MATCH_PURPOSE == "general"
+    assert server.normalize_match_purpose("study") == "study"
+    for unknown in (None, "", "dating", "STUDY", 7):
+        assert server.normalize_match_purpose(unknown) == "general"
+    assert server.queue_key_for("cross_college") == "rubaru:queue:general:global"
+    assert server.queue_key_for("cross_college", purpose="study") == "rubaru:queue:study:global"
+    assert server.queue_key_for("same_college", college="IIIT Lucknow", purpose="career") == (
+        "rubaru:queue:career:college:iiit-lucknow"
+    )
+    assert server.queue_key_for("same_wifi", wifi="ipv4:10.0.5.0/24", purpose="projects") == (
+        "rubaru:queue:projects:wifi:ipv4-10.0.5.0-24"
+    )
+    # An unknown purpose reaching the engine lands in the general queue.
+    assert find_for("u1", "cross_college", "IIIT Lucknow", "dating") is None
+    assert server.matching_queues[server.queue_key_for("cross_college")] == ["u1"]
+
+
+def test_different_purposes_never_pair_same_purpose_does():
+    assert find_for("a1", "cross_college", "IIIT Lucknow", "study") is None
+    assert find_for("b1", "cross_college", "IIT Bombay", "career") is None
+    assert len(server.matching_queues) == 2  # one queue per purpose
+
+    match = find_for("c1", "cross_college", "NIT Trichy", "study")
+    assert match["matched_user_id"] == "a1" and match["purpose"] == "study"
+    pending = run(server.get_pending_match("a1"))
+    assert pending["matched_user_id"] == "c1" and pending["purpose"] == "study"
+    call = run(server.db.call_history.find_one({"call_id": match["call_id"]}))
+    assert call["purpose"] == "study" and call["mode"] == "cross_college"
+    # The career student is still waiting, untouched, in its own queue.
+    assert server.matching_queues[server.queue_key_for("cross_college", purpose="career")] == ["b1"]
+
+
+def test_purpose_applies_to_every_connection_mode():
+    assert find_for("u1", "same_college", "IIIT Lucknow", "projects") is None
+    assert find_for("u2", "same_college", "IIIT Lucknow", "general") is None
+    assert find_for("w1", "same_wifi", "IIIT Lucknow", "study", wifi="ipv4:10.0.5.0/24") is None
+    assert find_for("w2", "same_wifi", "IIT Bombay", "career", wifi="ipv4:10.0.5.0/24") is None
+    assert len(server.matching_queues) == 4
+
+    match = find_for("u3", "same_college", "IIIT Lucknow", "projects")
+    assert match["matched_user_id"] == "u1" and match["purpose"] == "projects"
+    match = find_for("w3", "same_wifi", "NIT Warangal", "career", wifi="ipv4:10.0.5.0/24")
+    assert match["matched_user_id"] == "w2" and match["purpose"] == "career"
+
+
+def test_switching_purpose_moves_user_between_queues():
+    find_for("u1", "cross_college", "IIIT Lucknow", "study")
+    find_for("u1", "cross_college", "IIIT Lucknow", "career")
+    assert server.queue_key_for("cross_college", purpose="study") not in server.matching_queues
+    assert server.matching_queues[server.queue_key_for("cross_college", purpose="career")] == ["u1"]
+    assert run(server.get_match_queue_state("u1"))["purpose"] == "career"
+
+
+def test_match_api_pairs_by_purpose_and_reports_it(api):
+    a, a_token = insert_user("a@iiitl.ac.in", name="Asha")
+    _, b_token = insert_user("b@iitb.ac.in", name="Bilal")
+    _, c_token = insert_user("c@nitt.edu", name="Chitra")
+
+    def find_api(token, purpose=None):
+        body = {"mode": "cross_college"}
+        if purpose:
+            body["purpose"] = purpose
+        return api.post("/api/match/find", json=body, headers=bearer(token)).json()
+
+    assert find_api(a_token, "study")["status"] == "waiting"
+    assert find_api(b_token, "career")["status"] == "waiting"
+
+    matched = find_api(c_token, "study")
+    assert matched["status"] == "matched" and matched["purpose"] == "study"
+    assert matched["matched_user"]["user_id"] == a["user_id"]
+
+    poll = find_api(a_token, "study")
+    assert poll["status"] == "matched" and poll["purpose"] == "study"
+    assert poll["call_id"] == matched["call_id"]
+    assert find_api(b_token, "career")["status"] == "waiting"  # never paired across purposes
+
+    history = api.get("/api/calls/history", headers=bearer(a_token)).json()["calls"]
+    assert [call["purpose"] for call in history] == ["study"]
+
+    # A client that sends no purpose is treated as "general".
+    _, d_token = insert_user("d@iiitl.ac.in")
+    _, e_token = insert_user("e@iitb.ac.in")
+    assert find_api(d_token)["status"] == "waiting"
+    assert find_api(e_token)["purpose"] == "general"
+
+
+def test_match_api_rejects_unknown_purpose(api):
+    _, token = insert_user("a@iiitl.ac.in")
+    for purpose in ("dating", "", None, 3):
+        response = api.post(
+            "/api/match/find", json={"mode": "cross_college", "purpose": purpose}, headers=bearer(token)
+        )
+        assert response.status_code == 422
+
+
+def test_ice_breakers_follow_the_match_purpose(api, monkeypatch):
+    monkeypatch.setattr(server, "EMERGENT_LLM_KEY", None)
+    _, a_token = insert_user("a@iiitl.ac.in")
+    b, _ = insert_user("b@iitb.ac.in")
+
+    def ice(purpose=None):
+        body = {"other_user_id": b["user_id"]}
+        if purpose is not None:
+            body["purpose"] = purpose
+        response = api.post("/api/ai/ice-breaker", json=body, headers=bearer(a_token))
+        assert response.status_code == 200
+        return response.json()["ice_breakers"]
+
+    assert set(server.FALLBACK_ICE_BREAKERS) == set(server.MATCH_PURPOSES)
+    assert set(server.MATCH_PURPOSE_TOPICS) == set(server.MATCH_PURPOSES)
+    for purpose in server.MATCH_PURPOSES:
+        assert ice(purpose) == server.FALLBACK_ICE_BREAKERS[purpose]
+        assert len(ice(purpose)) == 3
+    assert ice() == server.FALLBACK_ICE_BREAKERS["general"]
+    assert ice("dating") == server.FALLBACK_ICE_BREAKERS["general"]
+
+
+def test_redis_concurrent_arrivals_never_mix_purposes(redis_url):
+    """40 users from 20 colleges arrive at once on a real Redis; the two
+    students of each college chose different purposes. Every call pairs two
+    students of different colleges who chose the same purpose, nobody is in
+    two calls, and polling leaves no compatible pair waiting in either pool."""
+    purposes = ("study", "career")
+    users = [(f"user{index:02d}", f"College {index // 2}", purposes[index % 2]) for index in range(40)]
+
+    async def scenario(redis):
+        results = await asyncio.gather(
+            *(server.find_match(user_id, "cross_college", college, "", purpose=purpose)
+              for user_id, college, purpose in users)
+        )
+        calls, seen_by, purpose_of_call = {}, {}, {}
+
+        def record(user_id, result):
+            calls.setdefault(result["call_id"], set()).update({user_id, result["matched_user_id"]})
+            seen_by.setdefault(user_id, set()).add(result["call_id"])
+            purpose_of_call.setdefault(result["call_id"], set()).add(result["purpose"])
+
+        for (user_id, _, _), result in zip(users, results):
+            if result:
+                record(user_id, result)
+        for _ in range(5):
+            for user_id, college, purpose in users:
+                if user_id in seen_by:
+                    continue
+                result = await server.get_pending_match(user_id)
+                result = result or await server.find_match(user_id, "cross_college", college, "", purpose=purpose)
+                if result:
+                    record(user_id, result)
+        assert all(len(call_ids) == 1 for call_ids in seen_by.values())
+        for call_id in calls:
+            call = await server.db.call_history.find_one({"call_id": call_id})
+            purpose_of_call[call_id].add(call["purpose"])
+        return calls, purpose_of_call
+
+    calls, purpose_of_call = run_with_redis(redis_url, scenario)
+    college_of = {user_id: college for user_id, college, _ in users}
+    chosen = {user_id: purpose for user_id, _, purpose in users}
+    seen = [user for pair in calls.values() for user in pair]
+    assert all(len(pair) == 2 for pair in calls.values())
+    assert len(seen) == len(set(seen))  # nobody paired twice
+    for call_id, pair in calls.items():
+        assert len({college_of[user] for user in pair}) == 2  # cross-college
+        assert len({chosen[user] for user in pair}) == 1  # same purpose
+        assert purpose_of_call[call_id] == {chosen[next(iter(pair))]}  # recorded correctly
+    for purpose in purposes:
+        left_over = [user for user in chosen if chosen[user] == purpose and user not in seen]
+        assert len(left_over) <= 1  # every college is distinct within a pool
