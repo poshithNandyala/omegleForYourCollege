@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axios from 'axios';
 import App, { formatCallDuration, isGoogleOAuthEnabled, readTokenExpiryMs } from './App';
 
@@ -190,5 +190,99 @@ describe('call history duration', () => {
     expect(formatCallDuration(42)).toBe('42 s');
     expect(formatCallDuration(60)).toBe('1 min');
     expect(formatCallDuration(185)).toBe('3 min 5 s');
+  });
+});
+
+describe('forgot password flow', () => {
+  test('navigates from login through reset-code send and password reset cleanly', async () => {
+    axios.post
+      .mockResolvedValueOnce({
+        data: { message: 'If an account exists for this college email, a 6-digit reset code has been sent.' },
+      })
+      .mockResolvedValueOnce({
+        data: { message: 'Password reset successfully. Sign in with your new password.' },
+      });
+
+    renderAt('/login');
+    await screen.findByRole('heading', { name: 'Welcome Back' });
+
+    fireEvent.change(screen.getByTestId('login-email-input'), {
+      target: { value: 'asha@iiitl.ac.in' },
+    });
+    fireEvent.click(screen.getByTestId('forgot-password-link'));
+
+    expect(await screen.findByRole('heading', { name: 'Reset Password' })).toBeInTheDocument();
+    expect(screen.getByTestId('forgot-email-input')).toHaveValue('asha@iiitl.ac.in');
+
+    fireEvent.click(screen.getByTestId('forgot-send-code-btn'));
+
+    await waitFor(() =>
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringMatching(/\/api\/auth\/forgot-password$/),
+        { email: 'asha@iiitl.ac.in' },
+      ),
+    );
+    expect(await screen.findByRole('heading', { name: 'Set New Password' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('reset-otp-input'), { target: { value: '12ab3456' } });
+    expect(screen.getByTestId('reset-otp-input')).toHaveValue('123456');
+    fireEvent.change(screen.getByTestId('reset-password-input'), { target: { value: 'NewSecret1!' } });
+    fireEvent.change(screen.getByTestId('reset-confirm-password-input'), { target: { value: 'Different1!' } });
+    fireEvent.click(screen.getByTestId('reset-submit-btn'));
+
+    expect(await screen.findByTestId('reset-error')).toHaveTextContent('Passwords do not match.');
+    expect(axios.post).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByTestId('reset-confirm-password-input'), { target: { value: 'NewSecret1!' } });
+    fireEvent.click(screen.getByTestId('reset-submit-btn'));
+
+    await waitFor(() =>
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringMatching(/\/api\/auth\/reset-password$/),
+        { email: 'asha@iiitl.ac.in', otp: '123456', new_password: 'NewSecret1!' },
+      ),
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument();
+    expect(screen.getByTestId('login-notice')).toHaveTextContent(
+      'Password reset successfully. Sign in with your new password.',
+    );
+  });
+
+  test('/forgot-password route supports resending code and returning to login with notice', async () => {
+    axios.post
+      .mockResolvedValueOnce({ data: { message: 'Code sent.' } })
+      .mockResolvedValueOnce({ data: { message: 'Code resent.' } })
+      .mockResolvedValueOnce({ data: { message: 'Password updated!' } });
+
+    renderAt('/forgot-password');
+    expect(await screen.findByRole('heading', { name: 'Reset Password' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('forgot-email-input'), {
+      target: { value: 'rohit@iiitl.ac.in' },
+    });
+    fireEvent.click(screen.getByTestId('forgot-send-code-btn'));
+
+    expect(await screen.findByRole('heading', { name: 'Set New Password' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('resend-reset-code-btn'));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId('reset-notice')).toHaveTextContent('Code resent.');
+
+    fireEvent.change(screen.getByTestId('reset-otp-input'), { target: { value: '654321' } });
+    fireEvent.change(screen.getByTestId('reset-password-input'), { target: { value: 'Updated123!' } });
+    fireEvent.change(screen.getByTestId('reset-confirm-password-input'), { target: { value: 'Updated123!' } });
+    fireEvent.click(screen.getByTestId('reset-submit-btn'));
+
+    await waitFor(() => expect(window.location.pathname).toBe('/login'));
+    expect(await screen.findByTestId('login-notice')).toHaveTextContent('Password updated!');
+  });
+
+  test('401 responses on forgot/reset password endpoints do not trigger session refresh', async () => {
+    const forgotErr = unauthorized('/api/auth/forgot-password');
+    const resetErr = unauthorized('/api/auth/reset-password');
+    await expect(refreshOn401(forgotErr)).rejects.toBe(forgotErr);
+    await expect(refreshOn401(resetErr)).rejects.toBe(resetErr);
+    expect(axios.post).not.toHaveBeenCalled();
   });
 });

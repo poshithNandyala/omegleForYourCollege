@@ -199,6 +199,9 @@ RATE_LIMITS = {
     # OTP emails per client IP across all addresses (the per-address limit of
     # OTP_RATE_LIMIT_MAX_REQUESTS per window is kept in MongoDB).
     "auth_send_otp_ip": (60, 60 * 60),
+    "auth_forgot_password_ip": (30, 60 * 60),
+    "auth_forgot_password_email": (OTP_RATE_LIMIT_MAX_REQUESTS, OTP_RATE_LIMIT_WINDOW_MINUTES * 60),
+    "auth_reset_password_ip": (30, 15 * 60),
     # Failed logins per client IP across all accounts, and per account across
     # all IPs. The per-(IP, account) lockout is kept in MongoDB.
     "auth_login_fail_ip": (50, 15 * 60),
@@ -493,6 +496,14 @@ class OTPRequest(APIModel):
 class OTPVerify(APIModel):
     email: EmailStr
     otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+class ForgotPasswordRequest(APIModel):
+    email: EmailStr
+
+class ResetPasswordConfirm(APIModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(min_length=6, max_length=128)
 
 class UserUpdate(APIModel):
     name: Optional[str] = Field(default=None, min_length=2)
@@ -1019,6 +1030,9 @@ async def decode_access_token_value(token: str) -> Dict[str, Any]:
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
 
+        if int(payload.get("tv", 0)) < int(user.get("token_version", 0)):
+            raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+
         return user
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
@@ -1071,6 +1085,12 @@ async def peek_rate_limit(key: str, limit_name: str) -> bool:
 async def count_rate_limit_hit(key: str, limit_name: str) -> None:
     limit, window_seconds = RATE_LIMITS[limit_name]
     await increment_rate_limit(key, limit, window_seconds)
+
+
+async def clear_rate_limit(key: str) -> None:
+    if redis_client is not None:
+        await redis_client.delete(redis_key("rate", key))
+    in_memory_rate_limits.pop(key, None)
 
 
 async def socket_rate_limited(sid: str, key: str, limit_name: str, detail: str) -> bool:
@@ -1991,13 +2011,47 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     except ValueError:
         return False
 
+
+def generate_otp_code() -> str:
+    """Generate a cryptographically random 6-digit numeric verification code."""
+    return "".join(str(secrets.randbelow(10)) for _ in range(6))
+
+
+def hash_password_reset_otp(email: str, otp: str) -> str:
+    """Hash a password reset OTP so plaintext reset codes are never stored at rest."""
+    secret = (JWT_SECRET or "").encode("utf-8")
+    return hmac.new(secret, f"pwreset:{email}:{otp}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def build_auth_code_email_html(title: str, intro: str, code: str, expires_note: str) -> str:
+    """Render a consistent Rubaru HTML card for one-time email verification codes."""
+    return f"""
+    <div style="font-family: 'Outfit', sans-serif; max-width: 500px; margin: 0 auto; padding: 40px; background: #FFF8E7;">
+        <div style="background: #FFFFFF; border: 2px solid #121212; padding: 32px; box-shadow: 4px 4px 0px #121212;">
+            <h1 style="font-family: 'Bricolage Grotesque', sans-serif; color: #121212; margin: 0 0 24px 0; font-size: 28px;">
+                {title}
+            </h1>
+            <p style="color: #4A4A4A; font-size: 16px; line-height: 1.6; margin: 0 0 24px 0;">
+                {intro}
+            </p>
+            <div style="background: #FF49DB; border: 2px solid #121212; padding: 16px; text-align: center; box-shadow: 4px 4px 0px #121212;">
+                <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #121212;">{code}</span>
+            </div>
+            <p style="color: #4A4A4A; font-size: 14px; margin-top: 24px;">
+                {expires_note}
+            </p>
+        </div>
+    </div>
+    """
+
 # JWT functions
-def create_access_token(user_id: str, email: str) -> str:
+def create_access_token(user_id: str, email: str, token_version: int = 0) -> str:
     payload = {
         "sub": user_id,
         "email": email,
         "exp": utcnow() + timedelta(minutes=ACCESS_TOKEN_TTL_MINUTES),
-        "type": "access"
+        "type": "access",
+        "tv": int(token_version),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -2011,9 +2065,17 @@ def create_refresh_token(user_id: str, jti: Optional[str] = None) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
-async def issue_session_tokens(response: Response, user_id: str, email: str) -> str:
+async def issue_session_tokens(
+    response: Response,
+    user_id: str,
+    email: str,
+    token_version: Optional[int] = None,
+) -> str:
     """Create an access token and a rotating refresh token, record the refresh
     token's id so it can be rotated or revoked, and set both cookies."""
+    if token_version is None:
+        user_doc = await db.users.find_one({"user_id": user_id}, {"token_version": 1})
+        token_version = int((user_doc or {}).get("token_version", 0))
     jti = uuid.uuid4().hex
     now = utcnow()
     await db.refresh_tokens.insert_one(
@@ -2025,7 +2087,7 @@ async def issue_session_tokens(response: Response, user_id: str, email: str) -> 
             "expires_at": now + timedelta(days=REFRESH_TOKEN_TTL_DAYS),
         }
     )
-    access_token = create_access_token(user_id, email)
+    access_token = create_access_token(user_id, email, token_version=token_version)
     set_auth_cookies(response, access_token, create_refresh_token(user_id, jti))
     return access_token
 
@@ -2106,6 +2168,8 @@ async def lifespan(app: FastAPI):
         await db.otp_tokens.create_index("expires_at", expireAfterSeconds=0)
         await db.email_verifications.create_index("email", unique=True)
         await db.email_verifications.create_index("expires_at", expireAfterSeconds=0)
+        await db.password_reset_tokens.create_index("email", unique=True)
+        await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=0)
         await db.otp_rate_limits.create_index("created_at", expireAfterSeconds=OTP_RATE_LIMIT_WINDOW_MINUTES * 60)
         await db.otp_rate_limits.create_index("identifier")
         await db.call_history.create_index("participants")
@@ -2263,7 +2327,7 @@ async def send_otp(payload: OTPRequest, request: Request):
         )
     
     # Generate 6-digit OTP
-    otp = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
+    otp = generate_otp_code()
     
     # Store OTP with 10 min expiry
     await db.otp_tokens.delete_many({"email": email})
@@ -2276,24 +2340,12 @@ async def send_otp(payload: OTPRequest, request: Request):
     await db.otp_rate_limits.insert_one({"identifier": rate_limit_identifier, "created_at": now})
     
     # Send email via Resend
-    html_content = f"""
-    <div style="font-family: 'Outfit', sans-serif; max-width: 500px; margin: 0 auto; padding: 40px; background: #FFF8E7;">
-        <div style="background: #FFFFFF; border: 2px solid #121212; padding: 32px; box-shadow: 4px 4px 0px #121212;">
-            <h1 style="font-family: 'Bricolage Grotesque', sans-serif; color: #121212; margin: 0 0 24px 0; font-size: 28px;">
-                Rubaru Verification
-            </h1>
-            <p style="color: #4A4A4A; font-size: 16px; line-height: 1.6; margin: 0 0 24px 0;">
-                Your verification code is:
-            </p>
-            <div style="background: #FF49DB; border: 2px solid #121212; padding: 16px; text-align: center; box-shadow: 4px 4px 0px #121212;">
-                <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #121212;">{otp}</span>
-            </div>
-            <p style="color: #4A4A4A; font-size: 14px; margin-top: 24px;">
-                This code expires in 10 minutes.
-            </p>
-        </div>
-    </div>
-    """
+    html_content = build_auth_code_email_html(
+        "Rubaru Verification",
+        "Your verification code is:",
+        otp,
+        "This code expires in 10 minutes.",
+    )
     
     try:
         params = {
@@ -2544,6 +2596,163 @@ async def logout(request: Request, response: Response):
             pass
     clear_auth_cookies(response)
     return {"status": "success", "message": "Logged out"}
+
+
+@app.post("/api/auth/forgot-password")
+async def forgot_password(payload: ForgotPasswordRequest, request: Request):
+    """Send a password reset code to a registered college email without leaking account existence."""
+    email = payload.email.lower()
+
+    if not is_valid_college_email(email):
+        raise HTTPException(
+            status_code=400,
+            detail="Please use a valid Indian college email address (.ac.in, .edu.in)",
+        )
+
+    if not RESEND_API_KEY:
+        raise HTTPException(status_code=503, detail="Email delivery is not configured.")
+
+    client_ip = get_request_ip(request)
+    await enforce_rate_limit(
+        f"pwreset-ip:{client_ip}",
+        limit_name="auth_forgot_password_ip",
+        override_message="Too many password reset requests from this network. Try again later.",
+    )
+    await enforce_rate_limit(
+        f"pwreset-email:{email}",
+        limit_name="auth_forgot_password_email",
+        override_message=f"Too many password reset requests. Try again in {OTP_RATE_LIMIT_WINDOW_MINUTES} minutes.",
+    )
+
+    generic_response = {
+        "status": "success",
+        "message": "If an account exists for this college email, a 6-digit reset code has been sent.",
+    }
+
+    user = await db.users.find_one({"email": email}, {"user_id": 1})
+    if not user:
+        return generic_response
+
+    now = utcnow()
+    code = generate_otp_code()
+    otp_hash = hash_password_reset_otp(email, code)
+
+    await db.password_reset_tokens.delete_many({"email": email})
+    await db.password_reset_tokens.insert_one({
+        "email": email,
+        "user_id": user["user_id"],
+        "otp_hash": otp_hash,
+        "failed_attempts": 0,
+        "expires_at": now + timedelta(minutes=10),
+        "created_at": now,
+    })
+
+    html_content = build_auth_code_email_html(
+        "Reset Your Rubaru Password",
+        "Use this 6-digit verification code to reset your password:",
+        code,
+        "This code expires in 10 minutes. If you did not request a password reset, you can ignore this email.",
+    )
+
+    try:
+        params = {
+            "from": RESEND_FROM,
+            "to": [email],
+            "subject": "Your Rubaru Password Reset Code",
+            "html": html_content,
+        }
+        await asyncio.to_thread(resend.Emails.send, params)
+        logger.info("Password reset code sent to %s", email)
+        return generic_response
+    except Exception as exc:
+        await db.password_reset_tokens.delete_many({"email": email})
+        logger.error("Failed to send password reset code: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to send password reset code. Please try again later.",
+        )
+
+
+@app.post("/api/auth/reset-password")
+async def reset_password(data: ResetPasswordConfirm, request: Request, response: Response):
+    """Verify a password reset OTP, set the new password, and revoke active sessions."""
+    email = data.email.lower()
+
+    if not is_valid_college_email(email):
+        raise HTTPException(
+            status_code=400,
+            detail="Please use a valid Indian college email address (.ac.in, .edu.in)",
+        )
+
+    await enforce_rate_limit(
+        f"pwreset-confirm-ip:{get_request_ip(request)}",
+        limit_name="auth_reset_password_ip",
+        override_message="Too many password reset attempts. Try again later.",
+    )
+
+    reset_doc = await db.password_reset_tokens.find_one({"email": email})
+    if not reset_doc:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset code")
+
+    expires_at = reset_doc["expires_at"]
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    now = utcnow()
+    if expires_at < now:
+        await db.password_reset_tokens.delete_one({"_id": reset_doc["_id"]})
+        raise HTTPException(status_code=400, detail="Reset code has expired. Request a new code.")
+
+    expected_hash = hash_password_reset_otp(email, data.otp)
+    if not hmac.compare_digest(str(reset_doc.get("otp_hash", "")), expected_hash):
+        updated = await db.password_reset_tokens.find_one_and_update(
+            {"_id": reset_doc["_id"]},
+            {"$inc": {"failed_attempts": 1}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if updated is None or updated.get("failed_attempts", 0) >= OTP_MAX_VERIFY_ATTEMPTS:
+            await db.password_reset_tokens.delete_one({"_id": reset_doc["_id"]})
+            raise HTTPException(
+                status_code=429,
+                detail="Too many incorrect codes. Request a new password reset code.",
+            )
+        raise HTTPException(status_code=400, detail="Invalid or expired reset code")
+
+    consumed = await db.password_reset_tokens.find_one_and_delete(
+        {"_id": reset_doc["_id"], "otp_hash": expected_hash}
+    )
+    if not consumed:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset code")
+
+    user = await db.users.find_one({"email": email}, {"user_id": 1})
+    if not user:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset code")
+
+    await db.users.update_one(
+        {"user_id": user["user_id"]},
+        {
+            "$set": {
+                "password_hash": hash_password(data.new_password),
+                "password_updated_at": now,
+            },
+            "$inc": {"token_version": 1},
+        },
+    )
+
+    # Invalidate every active session and clear prior failed-login lockouts so the
+    # account cannot stay compromised or stranded behind old login failures.
+    await db.refresh_tokens.update_many(
+        {"user_id": user["user_id"], "revoked": False},
+        {"$set": {"revoked": True, "revoked_at": now}},
+    )
+    await db.login_attempts.delete_many({"identifier": {"$regex": f":{re.escape(email)}$"}})
+    await clear_rate_limit(f"login-fail-account:{email}")
+    clear_auth_cookies(response)
+
+    return {
+        "status": "success",
+        "message": "Password reset successfully. Sign in with your new password.",
+    }
 
 @app.get("/api/auth/google")
 async def google_auth_redirect():

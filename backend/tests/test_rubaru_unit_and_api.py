@@ -16,6 +16,7 @@ WebSocket clients.
 import asyncio
 import hashlib
 import hmac
+import re
 import struct
 import uuid
 from datetime import timedelta
@@ -88,7 +89,7 @@ def signup(api, email, password="Sup3rSecret!", name="Asha Verma"):
 EXPECTED_ROUTES = {
     ("POST", "/api/auth/send-otp"), ("POST", "/api/auth/verify-otp"), ("POST", "/api/auth/register"),
     ("POST", "/api/auth/login"), ("POST", "/api/auth/refresh"), ("GET", "/api/auth/me"),
-    ("POST", "/api/auth/logout"),
+    ("POST", "/api/auth/logout"), ("POST", "/api/auth/forgot-password"), ("POST", "/api/auth/reset-password"),
     ("GET", "/api/auth/google"), ("POST", "/api/auth/google/callback"),
     ("GET", "/api/users/profile"), ("PUT", "/api/users/profile"), ("GET", "/api/users/{user_id}"),
     ("POST", "/api/friends/add"), ("DELETE", "/api/friends/{friend_id}"), ("GET", "/api/friends"),
@@ -119,14 +120,14 @@ def test_api_identity_is_rubaru():
     assert fastapi_app().openapi()["info"]["title"] == "Rubaru API"
 
 
-def test_all_34_rest_routes_present():
+def test_all_36_rest_routes_present():
     routes = {
         (method, route.path)
         for route in fastapi_app().routes
         if route.path.startswith("/api/")
         for method in getattr(route, "methods", set())
     }
-    assert len(EXPECTED_ROUTES) == 34
+    assert len(EXPECTED_ROUTES) == 36
     assert EXPECTED_ROUTES == routes
 
 
@@ -1479,3 +1480,149 @@ def test_closing_one_socket_keeps_queue_until_last_socket_closes(live_server):
         assert a_id not in server.active_users and not server.match_queue_states.get(a_id)
 
     run(scenario())
+
+
+# --------------------------------------------------------------------------- #
+# 18. Forgot password & reset password flow
+# --------------------------------------------------------------------------- #
+
+def extract_6_digit_code_from_email(email_payload: dict) -> str:
+    match = re.search(r">\s*(\d{6})\s*<", email_payload["html"])
+    assert match, f"Expected 6-digit code in email html: {email_payload['html']}"
+    return match.group(1)
+
+
+def test_forgot_password_validation_enum_and_config(api, monkeypatch, sent_emails):
+    insert_user("a@iiitl.ac.in", password="OldPassword1!")
+
+    # Non-college email is refused just like signup OTP.
+    bad = api.post("/api/auth/forgot-password", json={"email": "student@gmail.com"})
+    assert bad.status_code == 400
+
+    # Unregistered valid college email returns the exact same generic 200 without sending email.
+    unknown = api.post("/api/auth/forgot-password", json={"email": "nobody@iiitl.ac.in"})
+    assert unknown.status_code == 200
+    assert sent_emails == []
+    assert run(server.db.password_reset_tokens.find_one({"email": "nobody@iiitl.ac.in"})) is None
+
+    # Registered college email sends a hashed 6-digit code with a TTL index.
+    known = api.post("/api/auth/forgot-password", json={"email": "A@IIITL.ac.in"})
+    assert known.status_code == 200 and known.json()["message"] == unknown.json()["message"]
+    assert len(sent_emails) == 1 and sent_emails[0]["to"] == ["a@iiitl.ac.in"]
+    doc = run(server.db.password_reset_tokens.find_one({"email": "a@iiitl.ac.in"}))
+    assert doc and "otp" not in doc and doc.get("otp_hash")
+    idx_info = run(server.db.password_reset_tokens.index_information())
+    assert idx_info["expires_at_1"]["expireAfterSeconds"] == 0
+
+    monkeypatch.setattr(server, "RESEND_API_KEY", "")
+    unconfigured = api.post("/api/auth/forgot-password", json={"email": "a@iiitl.ac.in"})
+    assert unconfigured.status_code == 503
+
+
+def test_forgot_password_rate_limits_and_attempt_cap(api, monkeypatch, sent_emails):
+    insert_user("a@iiitl.ac.in", password="OldPassword1!")
+
+    # Email cap blocks after OTP_RATE_LIMIT_MAX_REQUESTS requests.
+    statuses = [api.post("/api/auth/forgot-password", json={"email": "a@iiitl.ac.in"}).status_code for _ in range(4)]
+    assert statuses == [200, 200, 200, 429]
+
+    # IP cap blocks across different college emails.
+    server.in_memory_rate_limits.clear()
+    monkeypatch.setitem(server.RATE_LIMITS, "auth_forgot_password_ip", (2, 3600))
+    assert api.post("/api/auth/forgot-password", json={"email": "x1@iiitl.ac.in"}).status_code == 200
+    assert api.post("/api/auth/forgot-password", json={"email": "x2@iiitl.ac.in"}).status_code == 200
+    assert api.post("/api/auth/forgot-password", json={"email": "x3@iiitl.ac.in"}).status_code == 429
+
+    # Wrong OTP guesses destroy the token on the 5th attempt.
+    real_code = extract_6_digit_code_from_email(
+        [m for m in sent_emails if m["to"] == ["a@iiitl.ac.in"]][-1]
+    )
+    wrong_code = "000000" if real_code != "000000" else "111111"
+    reset_statuses = [
+        api.post(
+            "/api/auth/reset-password",
+            json={"email": "a@iiitl.ac.in", "otp": wrong_code, "new_password": "NewPassword2!"},
+        ).status_code
+        for _ in range(server.OTP_MAX_VERIFY_ATTEMPTS)
+    ]
+    assert reset_statuses == [400] * (server.OTP_MAX_VERIFY_ATTEMPTS - 1) + [429]
+    assert run(server.db.password_reset_tokens.find_one({"email": "a@iiitl.ac.in"})) is None
+    assert (
+        api.post(
+            "/api/auth/reset-password",
+            json={"email": "a@iiitl.ac.in", "otp": real_code, "new_password": "NewPassword2!"},
+        ).status_code
+        == 400
+    )
+
+
+def test_reset_password_updates_credentials_revokes_sessions_and_clears_lockout(api, sent_emails):
+    user, old_token = insert_user("a@iiitl.ac.in", password="OldPassword1!")
+
+    # Issue a real login session (refresh + access token) before reset, then lock out the account.
+    pre_login = api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "OldPassword1!"})
+    assert pre_login.status_code == 200
+    old_refresh = cookie_value(pre_login, "refresh_token")
+
+    for _ in range(server.LOGIN_LOCKOUT_FAILURES):
+        assert api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "wrong"}).status_code == 401
+    assert api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "OldPassword1!"}).status_code == 429
+
+    # Request reset OTP and verify signup OTP does not work for password reset.
+    assert api.post("/api/auth/send-otp", json={"email": "a@iiitl.ac.in"}).status_code == 200
+    signup_code = extract_6_digit_code_from_email(sent_emails[-1])
+
+    assert api.post("/api/auth/forgot-password", json={"email": "a@iiitl.ac.in"}).status_code == 200
+    reset_code = extract_6_digit_code_from_email(sent_emails[-1])
+    if signup_code != reset_code:
+        assert (
+            api.post(
+                "/api/auth/reset-password",
+                json={"email": "a@iiitl.ac.in", "otp": signup_code, "new_password": "NewPassword2!"},
+            ).status_code
+            == 400
+        )
+
+    # Expired reset code is rejected cleanly.
+    run(
+        server.db.password_reset_tokens.update_one(
+            {"email": "a@iiitl.ac.in"},
+            {"$set": {"expires_at": server.utcnow() - timedelta(seconds=5)}},
+        )
+    )
+    assert (
+        api.post(
+            "/api/auth/reset-password",
+            json={"email": "a@iiitl.ac.in", "otp": reset_code, "new_password": "NewPassword2!"},
+        ).status_code
+        == 400
+    )
+
+    # Request a fresh code and reset the password cleanly.
+    assert api.post("/api/auth/forgot-password", json={"email": "a@iiitl.ac.in"}).status_code == 200
+    fresh_code = extract_6_digit_code_from_email(sent_emails[-1])
+    reset = api.post(
+        "/api/auth/reset-password",
+        json={"email": "a@iiitl.ac.in", "otp": fresh_code, "new_password": "NewPassword2!"},
+    )
+    assert reset.status_code == 200 and reset.json()["status"] == "success"
+
+    # Single-use reset code cannot be replayed.
+    replay = api.post(
+        "/api/auth/reset-password",
+        json={"email": "a@iiitl.ac.in", "otp": fresh_code, "new_password": "AnotherPassword3!"},
+    )
+    assert replay.status_code == 400
+
+    # Prior access token and refresh token are invalidated immediately.
+    api.cookies.clear()
+    assert api.get("/api/auth/me", headers=bearer(old_token)).status_code == 401
+    api.cookies.set("refresh_token", old_refresh)
+    assert api.post("/api/auth/refresh").status_code == 401
+    api.cookies.clear()
+
+    # Old password fails, lockout is cleared, and new password logs in cleanly.
+    assert api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "OldPassword1!"}).status_code == 401
+    new_login = api.post("/api/auth/login", json={"email": "a@iiitl.ac.in", "password": "NewPassword2!"})
+    assert new_login.status_code == 200
+    assert api.get("/api/auth/me", headers=bearer(new_login.json()["access_token"])).status_code == 200
