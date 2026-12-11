@@ -1,8 +1,15 @@
 import fs from 'fs';
 import path from 'path';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import axios from 'axios';
-import App, { formatCallDuration, isGoogleOAuthEnabled, readTokenExpiryMs } from './App';
+import App, {
+  DEFAULT_MATCH_PURPOSE,
+  MATCH_PURPOSES,
+  formatCallDuration,
+  isGoogleOAuthEnabled,
+  normalizeMatchPurpose,
+  readTokenExpiryMs,
+} from './App';
 
 // axios 1.x ships ESM that Jest 27 (react-scripts 5) cannot parse, and these
 // smoke tests must never touch a real backend, so replace it with a stub.
@@ -14,6 +21,13 @@ jest.mock('axios', () => {
   mockAxios.post = jest.fn();
   mockAxios.interceptors = { response: { use: jest.fn() } };
   return { __esModule: true, default: mockAxios };
+});
+
+// The dashboard opens a Socket.IO connection; tests use an inert stand-in.
+// Plain functions, not jest.fn(): react-scripts resets mocks before each test.
+jest.mock('socket.io-client', () => {
+  const mockSocket = { on: () => {}, emit: () => {}, disconnect: () => {}, connected: false };
+  return { io: () => mockSocket };
 });
 
 // App.js registers its 401 -> refresh -> retry interceptor once at import.
@@ -190,5 +204,70 @@ describe('call history duration', () => {
     expect(formatCallDuration(42)).toBe('42 s');
     expect(formatCallDuration(60)).toBe('1 min');
     expect(formatCallDuration(185)).toBe('3 min 5 s');
+  });
+});
+
+describe('match purposes', () => {
+  const signedInUser = { user_id: 'user_a', name: 'Asha Verma', college: 'IIIT Lucknow' };
+
+  const renderSignedIn = () => {
+    const signedOutGet = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => (
+      url === '/api/auth/me' ? Promise.resolve({ data: signedInUser }) : signedOutGet(url)
+    ));
+    return renderAt('/dashboard');
+  };
+
+  test('purpose ids match the backend list and unknown values fall back to general', () => {
+    expect(MATCH_PURPOSES.map((option) => option.id)).toEqual(['general', 'study', 'career', 'projects']);
+    expect(DEFAULT_MATCH_PURPOSE).toBe('general');
+    expect(normalizeMatchPurpose('career')).toBe('career');
+    expect(normalizeMatchPurpose('dating')).toBe('general');
+    expect(normalizeMatchPurpose(undefined)).toBe('general');
+  });
+
+  test('the Connect tab asks for a purpose and sends it with the match request', async () => {
+    axios.post.mockImplementation((url) => Promise.resolve({
+      data: url === '/api/match/find' ? { status: 'waiting' } : {},
+    }));
+    renderSignedIn();
+
+    const group = await screen.findByRole('radiogroup', { name: 'What are you here for?' });
+    const options = within(group).getAllByRole('radio');
+    expect(options).toHaveLength(4);
+    expect(within(group).getByRole('radio', { name: /General Chat/ })).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.click(within(group).getByRole('radio', { name: /Study Together/ }));
+    expect(within(group).getByRole('radio', { name: /Study Together/ })).toHaveAttribute('aria-checked', 'true');
+    expect(within(group).getByRole('radio', { name: /General Chat/ })).toHaveAttribute('aria-checked', 'false');
+    expect(localStorage.getItem('rubaru_match_purpose')).toBe('study');
+
+    fireEvent.click(screen.getByTestId('connect-cross_college'));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith(
+      '/api/match/find',
+      { mode: 'cross_college', purpose: 'study' },
+    ));
+    expect(await screen.findByTestId('matching-purpose')).toHaveTextContent('Study Together');
+  });
+
+  test('the last purpose is remembered and arrow keys move the choice', async () => {
+    localStorage.setItem('rubaru_match_purpose', 'career');
+    renderSignedIn();
+
+    const career = await screen.findByRole('radio', { name: /Career & Placements/ });
+    expect(career).toHaveAttribute('aria-checked', 'true');
+    expect(career).toHaveAttribute('tabindex', '0');
+
+    fireEvent.keyDown(career, { key: 'ArrowRight' });
+    const projects = screen.getByRole('radio', { name: /Projects & Startups/ });
+    expect(projects).toHaveAttribute('aria-checked', 'true');
+    expect(projects).toHaveFocus();
+    expect(localStorage.getItem('rubaru_match_purpose')).toBe('projects');
+  });
+
+  test('a stored value that is not a purpose falls back to General Chat', async () => {
+    localStorage.setItem('rubaru_match_purpose', 'dating');
+    renderSignedIn();
+    expect(await screen.findByRole('radio', { name: /General Chat/ })).toHaveAttribute('aria-checked', 'true');
   });
 });
