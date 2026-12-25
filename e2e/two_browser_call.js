@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Browser end-to-end run of a Rubaru random call (see e2e/README.md).
+// Browser end-to-end run of a Campuslink random call (see e2e/README.md).
 //
 // Two headless Chromium contexts (separate cookies and storage, synthetic
 // camera and microphone) log in as students of two colleges, choose
@@ -67,7 +67,7 @@ async function login(context, email, screenshotName) {
     window.__blockMatchFound = false;
     const dispatch = window.dispatchEvent.bind(window);
     window.dispatchEvent = (event) => (
-      window.__blockMatchFound && event.type === 'rubaru:match_found' ? true : dispatch(event)
+      window.__blockMatchFound && event.type === 'campuslink:match_found' ? true : dispatch(event)
     );
     window.__callViewAt = null;
     new MutationObserver(() => {

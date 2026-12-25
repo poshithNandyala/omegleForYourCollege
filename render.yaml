@@ -1,10 +1,10 @@
 services:
   - type: keyvalue
-    name: rubaru-cache
+    name: campuslink-cache
     ipAllowList: []
 
   - type: web
-    name: rubaru-api
+    name: campuslink-api
     runtime: python
     plan: standard
     rootDir: backend
@@ -17,7 +17,7 @@ services:
       - key: APP_ENV
         value: production
       - key: DB_NAME
-        value: rubaru
+        sync: false
       - key: ALLOW_LAN_ORIGINS
         value: "false"
       - key: TRUST_PROXY_HEADERS
@@ -41,10 +41,10 @@ services:
       - key: REDIS_URL
         fromService:
           type: keyvalue
-          name: rubaru-cache
+          name: campuslink-cache
           property: connectionString
       - key: REDIS_NAMESPACE
-        value: rubaru
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: MONGO_URL
@@ -52,6 +52,8 @@ services:
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD
+        sync: false
+      - key: CLOUDINARY_URL
         sync: false
       - key: RESEND_API_KEY
         sync: false
@@ -67,13 +69,15 @@ services:
         sync: false
 
   - type: web
-    name: rubaru-web
+    name: campuslink-web
     runtime: static
     rootDir: frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: build
     autoDeployTrigger: commit
     envVars:
+      - key: NODE_VERSION
+        value: "24.16.0"
       - key: REACT_APP_BACKEND_URL
         sync: false
     routes:

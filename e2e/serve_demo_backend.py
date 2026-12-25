@@ -1,4 +1,4 @@
-"""Serve the real Rubaru ASGI app for the browser end-to-end run.
+"""Serve the real Campuslink ASGI app for the browser end-to-end run.
 
 The app is backend/server.py exactly as deployed, served by uvicorn on
 127.0.0.1:8001 (the port the React build uses by default). Only the
@@ -48,7 +48,7 @@ async def seed():
 
 
 def main():
-    uv = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=8001, log_level="warning"))
+    uv = uvicorn.Server(uvicorn.Config(server.socket_app, host="127.0.0.1", port=8001, log_level="warning"))
     thread = threading.Thread(target=uv.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20

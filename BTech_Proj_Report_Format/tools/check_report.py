@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consistency audit for the Rubaru report (run from any directory).
+"""Consistency audit for the Campuslink report (run from any directory).
 
 Checks, without needing a TeX installation:
   1. every \\cite key exists in Ref.bib, and every Ref.bib entry is cited;

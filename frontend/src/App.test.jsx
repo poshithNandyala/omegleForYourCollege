@@ -11,26 +11,23 @@ import App, {
   readTokenExpiryMs,
 } from './App';
 
-// axios 1.x ships ESM that Jest 27 (react-scripts 5) cannot parse, and these
-// smoke tests must never touch a real backend, so replace it with a stub.
 // The stub is callable (the refresh interceptor retries via axios(config)).
-jest.mock('axios', () => {
-  const mockAxios = jest.fn();
+vi.mock('axios', () => {
+  const mockAxios = vi.fn();
   mockAxios.defaults = { headers: { common: {} } };
-  mockAxios.get = jest.fn();
-  mockAxios.post = jest.fn();
-  mockAxios.interceptors = { response: { use: jest.fn() } };
+  mockAxios.get = vi.fn();
+  mockAxios.post = vi.fn();
+  mockAxios.interceptors = { response: { use: vi.fn() } };
   return { __esModule: true, default: mockAxios };
 });
 
 // The dashboard opens a Socket.IO connection; tests use an inert stand-in.
-// Plain functions, not jest.fn(): react-scripts resets mocks before each test.
-jest.mock('socket.io-client', () => {
+vi.mock('socket.io-client', () => {
   const mockSocket = { on: () => {}, emit: () => {}, disconnect: () => {}, connected: false };
   return { io: () => mockSocket };
 });
 
-// App.js registers its 401 -> refresh -> retry interceptor once at import.
+// The session module registers its 401 -> refresh -> retry interceptor once at import.
 const refreshOn401 = axios.interceptors.response.use.mock.calls[0][1];
 
 const fakeJwt = (payload) => `h.${btoa(JSON.stringify(payload)).replace(/=+$/, '')}.s`;
@@ -43,7 +40,7 @@ const renderAt = (route) => {
 
 beforeEach(() => {
   localStorage.clear();
-  delete process.env.REACT_APP_ENABLE_GOOGLE_OAUTH;
+  vi.stubEnv('REACT_APP_ENABLE_GOOGLE_OAUTH', undefined);
   axios.get.mockImplementation((url) => {
     if (url === '/api/auth/me') {
       return Promise.reject({ response: { status: 401, data: { detail: 'Not authenticated' } } });
@@ -57,42 +54,39 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  jest.clearAllMocks();
+  vi.clearAllMocks();
 });
 
-describe('Rubaru branding', () => {
-  test('landing page shows the Rubaru brand and live stats, never CampusLink', async () => {
+describe('Campuslink branding', () => {
+  test('landing page shows the Campuslink brand and live stats', async () => {
     renderAt('/');
-    expect(screen.getByRole('heading', { level: 1, name: 'Rubaru' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Campuslink' })).toBeInTheDocument();
     expect(await screen.findByText(/3 students online right now/i)).toBeInTheDocument();
     expect(screen.getByTestId('get-started-btn')).toBeInTheDocument();
-    expect(document.body).not.toHaveTextContent(/campuslink/i);
     expect(axios.get).toHaveBeenCalledWith('/api/auth/me');
     expect(axios.get).toHaveBeenCalledWith('/api/stats');
   });
 
-  test('signup page is titled "Join Rubaru"', async () => {
+  test('signup page is titled "Join Campuslink"', async () => {
     renderAt('/signup');
-    expect(await screen.findByRole('heading', { name: 'Join Rubaru' })).toBeInTheDocument();
-    expect(document.body).not.toHaveTextContent(/campuslink/i);
+    expect(await screen.findByRole('heading', { name: 'Join Campuslink' })).toBeInTheDocument();
   });
 
-  test('unknown routes redirect to the Rubaru landing page', async () => {
+  test('unknown routes redirect to the Campuslink landing page', async () => {
     renderAt('/definitely-not-a-route');
-    expect(await screen.findByRole('heading', { level: 1, name: 'Rubaru' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Campuslink' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/');
   });
 
-  test('public/index.html carries the Rubaru title and description', () => {
-    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
-    expect(html).toMatch(/<title>Rubaru[^<]*<\/title>/);
-    expect(html).toMatch(/<meta name="description" content="Rubaru[^"]*"/);
-    expect(html).not.toMatch(/campuslink/i);
+  test('index.html carries the Campuslink title and description', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    expect(html).toMatch(/<title>Campuslink[^<]*<\/title>/);
+    expect(html).toMatch(/<meta name="description" content="Campuslink[^"]*"/);
   });
 
-  test('package name is rubaru', () => {
+  test('package name is campuslink', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-    expect(pkg.name).toBe('rubaru');
+    expect(pkg.name).toBe('campuslink');
   });
 });
 
@@ -107,7 +101,7 @@ describe('Google OAuth gate', () => {
   });
 
   test('login page shows the Google button when REACT_APP_ENABLE_GOOGLE_OAUTH=true', async () => {
-    process.env.REACT_APP_ENABLE_GOOGLE_OAUTH = 'true';
+    vi.stubEnv('REACT_APP_ENABLE_GOOGLE_OAUTH', 'true');
     renderAt('/login');
     expect(await screen.findByTestId('google-login-btn')).toHaveTextContent('Continue with Google');
   });
@@ -120,15 +114,15 @@ describe('Google OAuth gate', () => {
     ['true', true],
   ])('isGoogleOAuthEnabled() with %p -> %p', (value, expected) => {
     if (value === undefined) {
-      delete process.env.REACT_APP_ENABLE_GOOGLE_OAUTH;
+      vi.stubEnv('REACT_APP_ENABLE_GOOGLE_OAUTH', undefined);
     } else {
-      process.env.REACT_APP_ENABLE_GOOGLE_OAUTH = value;
+      vi.stubEnv('REACT_APP_ENABLE_GOOGLE_OAUTH', value);
     }
     expect(isGoogleOAuthEnabled()).toBe(expected);
   });
 
   test('the /auth/callback route stays wired to the backend Google callback', async () => {
-    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     axios.post.mockRejectedValueOnce({ response: { data: { detail: 'Invalid session' } } });
     window.history.pushState({}, '', '/auth/callback#session_id=test-session');
     render(<App />);
@@ -334,7 +328,7 @@ describe('match purposes', () => {
     fireEvent.click(within(group).getByRole('radio', { name: /Study Together/ }));
     expect(within(group).getByRole('radio', { name: /Study Together/ })).toHaveAttribute('aria-checked', 'true');
     expect(within(group).getByRole('radio', { name: /General Chat/ })).toHaveAttribute('aria-checked', 'false');
-    expect(localStorage.getItem('rubaru_match_purpose')).toBe('study');
+    expect(localStorage.getItem('campuslink_match_purpose')).toBe('study');
 
     fireEvent.click(screen.getByTestId('connect-cross_college'));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith(
@@ -345,7 +339,7 @@ describe('match purposes', () => {
   });
 
   test('the last purpose is remembered and arrow keys move the choice', async () => {
-    localStorage.setItem('rubaru_match_purpose', 'career');
+    localStorage.setItem('campuslink_match_purpose', 'career');
     renderSignedIn();
 
     const career = await screen.findByRole('radio', { name: /Career & Placements/ });
@@ -356,12 +350,33 @@ describe('match purposes', () => {
     const projects = screen.getByRole('radio', { name: /Projects & Startups/ });
     expect(projects).toHaveAttribute('aria-checked', 'true');
     expect(projects).toHaveFocus();
-    expect(localStorage.getItem('rubaru_match_purpose')).toBe('projects');
+    expect(localStorage.getItem('campuslink_match_purpose')).toBe('projects');
   });
 
   test('a stored value that is not a purpose falls back to General Chat', async () => {
-    localStorage.setItem('rubaru_match_purpose', 'dating');
+    localStorage.setItem('campuslink_match_purpose', 'dating');
     renderSignedIn();
     expect(await screen.findByRole('radio', { name: /General Chat/ })).toHaveAttribute('aria-checked', 'true');
   });
+});
+
+test('signup submits the verification proof and shows validation errors as text', async () => {
+  renderAt('/signup');
+  axios.post.mockResolvedValueOnce({ data: {} })
+    .mockResolvedValueOnce({ data: { verification_token: 'proof' } })
+    .mockRejectedValueOnce({ response: { data: { detail: [{ msg: 'Invalid name' }] } } });
+  const fill = async (id, value) => fireEvent.change(await screen.findByTestId(id), { target: { value } });
+  const click = async (id) => fireEvent.click(await screen.findByTestId(id));
+  await fill('signup-email-input', 'student@iiitl.ac.in');
+  await click('send-otp-btn');
+  await fill('otp-input', '123456');
+  await click('verify-otp-btn');
+  await fill('signup-name-input', 'Test User');
+  await fill('signup-password-input', 'demo-password');
+  await click('continue-interests-btn');
+  await click('looking-for-networking');
+  await click('complete-signup-btn');
+  expect(await screen.findByText('Invalid name')).toBeInTheDocument();
+  expect(axios.post).toHaveBeenLastCalledWith(expect.stringMatching('auth/register$'),
+    expect.objectContaining({ verification_token: 'proof' }));
 });

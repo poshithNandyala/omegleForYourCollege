@@ -3,7 +3,7 @@
 \chapter{System Design and Implementation}
 \label{Chapter4}
 
-This chapter describes how the method of Chapter~\ref{Chapter3} is built: the technology stack and deployment, the data design, the four modules and their owners, and the user interface. The backend is \texttt{backend/server.py} (3,883 lines) and the client is \texttt{frontend/src/App.js} (4,180 lines).
+This chapter describes how the method of Chapter~\ref{Chapter3} is built: the technology stack and deployment, the data design, the four modules and their owners, and the user interface. The FastAPI entry point is \texttt{backend/server.py}. The routes, validation models and shared services live in separate modules. The React router in \texttt{frontend/src/App.jsx} loads the page and call components. Vite builds the frontend.
 
 \section{Technology Stack and Deployment}
 \label{sec:ch4-stack}
@@ -32,7 +32,7 @@ Media & Browser WebRTC; daily-js 0.89 & Native peer connections~\cite{w3c2024web
 \end{tabularx}
 \end{table}
 
-\paragraph{Deployment.} \texttt{render.yaml} defines three Render services: \texttt{rubaru-api}, a Python web service with two instances and the health check \texttt{/api/health}; \texttt{rubaru-web}, a static site that rewrites every path to the single-page application and sets security headers; and \texttt{rubaru-cache}, a Redis-compatible Key Value instance. In production the server refuses to start without Redis and refuses matching without TURN. Without \texttt{REDIS\_URL} it falls back to in-process dictionaries, which are correct only for one instance and are used for development and tests.
+\paragraph{Deployment.} \texttt{render.yaml} defines three Render services: \texttt{campuslink-api}, a Python web service with two instances and the health check \texttt{/api/health}; \texttt{campuslink-web}, a static site that rewrites every path to the single-page application and sets security headers; and \texttt{campuslink-cache}, a Redis-compatible Key Value instance. In production the server refuses to start without Redis and refuses matching without TURN. Without \texttt{REDIS\_URL} it falls back to in-process dictionaries, which are correct only for one instance and are used for development and tests.
 
 \section{Data Design}
 \label{sec:ch4-data}
@@ -86,7 +86,7 @@ On startup the application creates 25 indexes over 13 MongoDB collections, five 
 \label{fig:er}
 \end{figure}
 
-All Redis keys are built under a namespace (default \texttt{rubaru}), so several deployments can share one instance. Table~\ref{tab:redis} lists them.
+All Redis keys are built under a namespace (default \texttt{campuslink}), so several deployments can share one instance. Table~\ref{tab:redis} lists them.
 
 \begin{table}[htbp]
 \centering

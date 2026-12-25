@@ -6,7 +6,7 @@
 \section{Conclusion}
 \label{sec:ch6-conclusion}
 
-Rubaru delivers the product described to Board~5, random video chat for verified college students, as a working web application: a FastAPI and python-socketio backend with 34 REST routes and 13 Socket.IO events over MongoDB and Redis, and a React client using browser WebRTC.
+Campuslink delivers the product described to Board~5, random video chat for verified college students, as a working web application: a FastAPI and python-socketio backend with 34 REST routes and 13 Socket.IO events over MongoDB and Redis, and a React client using browser WebRTC.
 
 What separates it from a tutorial clone is that the hard parts were treated as engineering problems in their own right: identity bound to an institutional mailbox, matchmaking that stays correct when two server instances share the queues, calls that start only after a readiness barrier and recover on restrictive networks, and safety checks on every relayed message. The video call itself is what browsers already provide; the project's value lies in everything around it that makes the call safe, correct and reliable.
 
@@ -39,7 +39,7 @@ O6 Verifiable claims & Automated unit, API, concurrency and two-browser suites, 
 
 Besides the loopback evaluation scope, proxy-header assumption and rule-based moderation recall discussed in Chapter~\ref{Chapter5}:
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Shared TURN credentials.} \texttt{/api/rtc-config} requires a session, but every user receives the same static or Metered credential, which a user could extract and use outside Rubaru.
+    \item \textbf{Shared TURN credentials.} \texttt{/api/rtc-config} requires a session, but every user receives the same static or Metered credential, which a user could extract and use outside Campuslink.
     \item \textbf{Same-network mode} rests on the egress address, so carrier-grade NAT and multi-address campuses produce false positives and negatives.
     \item \textbf{Token handling.} The 12-hour access token is stored in \texttt{localStorage} to authenticate the Socket.IO handshake, while the refresh token stays in an \texttt{HttpOnly} cookie. Because concurrent refreshes across separate browser tabs are not coordinated via a shared browser lock, simultaneous refresh calls on token rotation can trigger reuse revocation on the slower tab (failing safe by signing that session out).
 \end{itemize}
@@ -58,7 +58,7 @@ Besides the loopback evaluation scope, proxy-header assumption and rule-based mo
 
 \paragraph{Architecture.}
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Modularisation.} The backend and the client are each one large file. Split \texttt{server.py} along the four modules of Table~\ref{tab:team}, following domain-driven design~\cite{evans2003ddd}, and move the client's call lifecycle into a hook with an injected \texttt{RTCPeerConnection} so the ladder and ICE buffering can be unit-tested.
+    \item \textbf{Modularisation.} Separate the shared runtime into smaller services following domain-driven design~\cite{evans2003ddd}, and move the client's call lifecycle into a hook with an injected \texttt{RTCPeerConnection} so the ladder and ICE buffering can be unit-tested.
     \item \textbf{Redis Streams for signalling.} Publish/subscribe loses messages published while an instance restarts; a short-lived per-call stream with acknowledgement~\cite{redisStreams} would let a reconnecting client replay missed offers and candidates.
     \item \textbf{End-to-end encryption on the SFU path.} An SFU can read the media it forwards; SFrame~\cite{rfc9605}, applied through the WebRTC Encoded Transform API~\cite{w3c2026encodedtransform}, would encrypt frames end to end.
 \end{itemize}

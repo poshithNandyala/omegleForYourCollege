@@ -3,13 +3,13 @@
 \chapter{Introduction}
 \label{Chapter1}
 
-Video calling is now an ordinary part of student life, but the tools students use are built for people who already know each other. \textbf{Rubaru} (Hindi--Urdu for ``face to face'') introduces \emph{strangers} to each other over live video across campuses, without the abuse that made anonymous random chat infamous. Its description, as submitted to Evaluation Board~5, is:
+Video calling is now an ordinary part of student life, but the tools students use are built for people who already know each other. \textbf{Campuslink} (Hindi--Urdu for ``face to face'') introduces \emph{strangers} to each other over live video across campuses, without the abuse that made anonymous random chat infamous. Its description, as submitted to Evaluation Board~5, is:
 
 \begin{quote}
-\emph{Rubaru --- random video chat for verified college students. Match instantly with students from campuses across India. Chat, video call, skip anytime. College email only --- no bots, no fakes, no creeps.}
+\emph{Campuslink --- random video chat for verified college students. Match instantly with students from campuses across India. Chat, video call, skip anytime. College email only --- no bots, no fakes, no creeps.}
 \end{quote}
 
-\noindent This chapter gives the background and motivation, states the problem and objectives, and defines the scope.\footnote{The prototype was first built under the working name \emph{CampusLink}. All user-facing and API identity strings now read \emph{Rubaru}; REST paths and Socket.IO event names were kept unchanged during the rename.}
+\noindent This chapter gives the background and motivation, states the problem and objectives, and defines the scope.
 
 \section{Background}
 \label{sec:ch1-background}
@@ -22,7 +22,7 @@ WebRTC lets a web page exchange audio, video and data directly with another brow
 \label{sec:ch1-motivation}
 
 \begin{enumerate}[label=\textbf{M\arabic*.}, leftmargin=*]
-    \item \textbf{Campus siloing.} A student's network forms mostly inside their own institution. Online social network use by college students is associated with \emph{bridging} social capital, the weak ties that connect separate groups~\cite{ellison2007benefits}. Rubaru applies this idea in real time, with a cross-college mode that guarantees the partner is from another institution.
+    \item \textbf{Campus siloing.} A student's network forms mostly inside their own institution. Online social network use by college students is associated with \emph{bridging} social capital, the weak ties that connect separate groups~\cite{ellison2007benefits}. Campuslink applies this idea in real time, with a cross-college mode that guarantees the partner is from another institution.
     \item \textbf{Anonymity enables abuse.} Omegle's founder acknowledged serious misuse when closing the service~\cite{cbs2023omegle}, and research on Chatroulette-style services built automated detectors because banning anonymous users does not work~\cite{xing2011safevchat,cheng2012efficient}. When identities cost nothing, so does evading a ban. Binding every account to a verified institutional mailbox raises that cost and gives blocks and reports a durable subject.
     \item \textbf{Restrictive networks break peer-to-peer calls.} Direct media is the cheapest and fastest option, but in a large measurement of a live peer-to-peer network only about 64\% of peers were behind a NAT or firewall that permits UDP hole punching~\cite{halkes2011udp}. Shared hostel networks are exactly where such restrictions should be expected. A usable service must detect a failed path, move to a relay automatically, and verify that its relay credentials actually work, because a misconfigured TURN server fails silently and only on the strictest networks.
 \end{enumerate}
@@ -91,7 +91,7 @@ Chapter~\ref{Chapter5} \\
 \section{Contributions}
 \label{sec:ch1-contrib}
 
-A basic ``Omegle clone'' tutorial pairs two sockets and forwards an offer and an answer. Rubaru had to solve the problems such a tutorial leaves out, and those are its contributions:
+A basic ``Omegle clone'' tutorial pairs two sockets and forwards an offer and an answer. Campuslink had to solve the problems such a tutorial leaves out, and those are its contributions:
 \begin{enumerate}[leftmargin=*]
     \item \textbf{Institution-bound identity}: a domain policy with label-boundary sub-domain matching, an attempt-capped OTP, layered login throttles, and rotating refresh tokens with reuse detection (Section~\ref{sec:ch3-verification-model}).
     \item \textbf{Race-free matchmaking across instances}: a bounded queue scan with an atomic claim and a waiting-user repair step, so that no user is paired twice, cross-college pairs never share a college, and blocked pairs are skipped (Algorithms~\ref{alg:matchmaking} and~\ref{alg:repair}). A 40-user concurrent test against real Redis checks these properties.

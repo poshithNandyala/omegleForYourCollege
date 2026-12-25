@@ -25,7 +25,7 @@ def error_code_attr(code: int, reason: bytes) -> bytes:
 
 
 class LoopbackStunTurnServer(asyncio.DatagramProtocol):
-    REALM = b"rubaru.test"
+    REALM = b"campuslink.test"
     NONCE = b"nonce-1234"
 
     def __init__(self, username: str = "alice", password: str = "s3cret"):

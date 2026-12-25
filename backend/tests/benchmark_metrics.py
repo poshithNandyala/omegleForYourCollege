@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 1 experimental benchmarks for the Rubaru backend (report Chapter 5).
+"""Phase 1 experimental benchmarks for the Campuslink backend (report Chapter 5).
 
 Run from backend/:
     python tests/benchmark_metrics.py                 # writes ../test_reports/phase1_metrics.json
@@ -301,7 +301,7 @@ async def queue_depth():
 
 async def run_engine_once(n, scenario, seed, backend, redis_url):
     reset_in_memory_state(server)
-    server.db = AsyncMongoMockClient()["rubaru_bench"]
+    server.db = AsyncMongoMockClient()["campuslink_bench"]
     if backend == "redis":
         server.redis_client = Redis.from_url(redis_url, decode_responses=False)
         await server.redis_client.flushdb()
@@ -388,7 +388,7 @@ class IndexedUserLookupDB:
 
 
 async def run_http_once(n, scenario, seed, backend, redis_url):
-    """Same simulation driven through the real ASGI entrypoint (server.app)
+    """Same simulation driven through the real ASGI entrypoint (server.socket_app)
     with httpx.ASGITransport in the same event loop: routing, Pydantic
     validation, JWT decode, user lookup and rate limiting are all included.
     The real FastAPI lifespan runs first (indexes, admin seed, Redis client)."""
@@ -418,8 +418,8 @@ async def run_http_once(n, scenario, seed, backend, redis_url):
             await server.db.users.insert_many(docs)  # adds _id to each doc, as MongoDB would
             server.db = IndexedUserLookupDB(server.db, docs)
 
-            transport = httpx.ASGITransport(app=server.app, client=("10.20.30.40", 50000))
-            async with httpx.AsyncClient(transport=transport, base_url="http://rubaru.bench") as client:
+            transport = httpx.ASGITransport(app=server.socket_app, client=("10.20.30.40", 50000))
+            async with httpx.AsyncClient(transport=transport, base_url="http://campuslink.bench") as client:
                 # Harness baseline: a trivial endpoint (GET /api/auth/google returns a constant).
                 for _ in range(200):
                     t0 = time.perf_counter_ns()
@@ -519,7 +519,7 @@ def benchmark_matchmaking(sizes, engine_reps, http_reps, redis_url):
             "levels": {
                 "engine": "Awaits server.get_pending_match()+server.find_match() directly (the exact queue "
                           "logic of POST /api/match/find) in one asyncio loop.",
-                "http_api": "POST /api/match/find via httpx.ASGITransport against server.app (the Socket.IO "
+                "http_api": "POST /api/match/find via httpx.ASGITransport against server.socket_app (the Socket.IO "
                             "ASGI wrapper uvicorn serves) inside the real FastAPI lifespan: ASGI routing, "
                             "Pydantic validation, JWT decode, Mongo user lookup, rate limiting. In-process, "
                             "same event loop, no sockets. harness_baseline_trivial_endpoint_latency is "
@@ -748,7 +748,7 @@ def benchmark_moderation(repeats):
 
 def benchmark_stun(batch_size, batches, probe_iterations):
     txid = bytes(range(12))
-    username, password, realm, nonce = b"1717171717:rubaru", "s3cret-credential", b"rubaru.test", b"a" * 32
+    username, password, realm, nonce = b"1717171717:campuslink", "s3cret-credential", b"campuslink.test", b"a" * 32
     integrity_key = hashlib.md5(username + b":" + realm + b":" + password.encode()).digest()
     requested_transport = server._stun_attr(server.STUN_ATTR_REQUESTED_TRANSPORT, struct.pack("!B3x", 17))
     auth_attrs = (server._stun_attr(server.STUN_ATTR_USERNAME, username)
@@ -759,7 +759,7 @@ def benchmark_stun(batch_size, batches, probe_iterations):
         server._stun_attr(server.STUN_ATTR_ERROR_CODE, struct.pack("!HBB", 0, 4, 1) + b"Unauthorized")
         + server._stun_attr(server.STUN_ATTR_REALM, realm)
         + server._stun_attr(server.STUN_ATTR_NONCE, nonce)
-        + server._stun_attr(0x8022, b"Rubaru loopback responder"),
+        + server._stun_attr(0x8022, b"Campuslink loopback responder"),
     )
 
     def encode_binding():
@@ -932,7 +932,7 @@ def main():
             redis_process.wait(timeout=10)
 
     report = {
-        "report": "Rubaru Phase 1 measured metrics",
+        "report": "Campuslink Phase 1 measured metrics",
         "generator": "backend/tests/benchmark_metrics.py" + (" --quick" if args.quick else ""),
         "environment": environment_metadata(redis_version),
         "benchmark_runtime_seconds": round(time.perf_counter() - started, 1),

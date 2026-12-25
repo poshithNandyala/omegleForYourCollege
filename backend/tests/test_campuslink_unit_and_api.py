@@ -1,4 +1,4 @@
-"""Rubaru backend unit + API tests.
+"""Campuslink backend unit + API tests.
 
 Run from backend/:
     python -m pytest tests -v
@@ -26,6 +26,7 @@ import pytest
 
 from _stun_loopback import start_loopback_server
 from conftest import server
+from routes import suggestions
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -76,14 +77,15 @@ def signup(api, email, password="Sup3rSecret!", name="Asha Verma"):
     assert verify.status_code == 200, verify.text
     register = api.post(
         "/api/auth/register",
-        json={"email": email, "password": password, "name": name, "interests": ["Coding"]},
+        json={"email": email, "password": password, "name": name, "interests": ["Coding"],
+              "verification_token": verify.json()["verification_token"]},
     )
     assert register.status_code == 200, register.text
     return register.json()
 
 
 # --------------------------------------------------------------------------- #
-# 1. Rubaru identity + preserved REST / Socket.IO contracts
+# 1. Campuslink identity + preserved REST / Socket.IO contracts
 # --------------------------------------------------------------------------- #
 
 EXPECTED_ROUTES = {
@@ -91,6 +93,7 @@ EXPECTED_ROUTES = {
     ("POST", "/api/auth/login"), ("POST", "/api/auth/refresh"), ("GET", "/api/auth/me"),
     ("POST", "/api/auth/logout"), ("POST", "/api/auth/forgot-password"), ("POST", "/api/auth/reset-password"),
     ("GET", "/api/auth/google"), ("POST", "/api/auth/google/callback"),
+    ("POST", "/api/users/profile/photo"),
     ("GET", "/api/users/profile"), ("PUT", "/api/users/profile"), ("GET", "/api/users/{user_id}"),
     ("POST", "/api/friends/add"), ("DELETE", "/api/friends/{friend_id}"), ("GET", "/api/friends"),
     ("GET", "/api/friends/messages/{friend_id}"), ("POST", "/api/friends/messages"),
@@ -115,19 +118,19 @@ def fastapi_app():
     return server.socket_app.other_asgi_app
 
 
-def test_api_identity_is_rubaru():
-    assert fastapi_app().title == "Rubaru API"
-    assert fastapi_app().openapi()["info"]["title"] == "Rubaru API"
+def test_api_identity_is_campuslink():
+    assert fastapi_app().title == "Campuslink API"
+    assert fastapi_app().openapi()["info"]["title"] == "Campuslink API"
 
 
-def test_all_36_rest_routes_present():
+def test_all_37_rest_routes_present():
     routes = {
         (method, route.path)
         for route in fastapi_app().routes
         if route.path.startswith("/api/")
         for method in getattr(route, "methods", set())
     }
-    assert len(EXPECTED_ROUTES) == 36
+    assert len(EXPECTED_ROUTES) == 37
     assert EXPECTED_ROUTES == routes
 
 
@@ -135,8 +138,8 @@ def test_all_13_socketio_events_preserved():
     assert set(server.sio.handlers["/"]) == EXPECTED_SOCKET_EVENTS
 
 
-def test_daily_room_prefix_is_rubaru():
-    assert server.build_daily_room_name("call_ABC123def456") == "rubaru-call_abc123def456"
+def test_daily_room_prefix_is_campuslink():
+    assert server.build_daily_room_name("call_ABC123def456") == "campuslink-call_abc123def456"
 
 
 def test_socketio_handshake_served_by_real_asgi_entrypoint(api):
@@ -154,11 +157,11 @@ def test_health_reports_in_memory_fallback(api):
     assert body["call_provider"] == "webrtc_only"
 
 
-def test_admin_seeded_with_rubaru_default_email(api):
+def test_admin_seeded_with_campuslink_default_email(api):
     admin = run(server.db.users.find_one({"role": "admin"}))
-    assert admin["email"] == "admin@rubaru.ac.in" == server.DEFAULT_ADMIN_EMAIL
-    assert admin["college"] == "Rubaru HQ"
-    assert admin["bio"] == "Rubaru Administrator"
+    assert admin["email"] == "admin@campuslink.ac.in" == server.DEFAULT_ADMIN_EMAIL
+    assert admin["college"] == "Campuslink HQ"
+    assert admin["bio"] == "Campuslink Administrator"
 
 
 def test_admin_email_env_override_still_honoured(monkeypatch):
@@ -168,7 +171,7 @@ def test_admin_email_env_override_still_honoured(monkeypatch):
     admin = run(server.db.users.find_one({"role": "admin"}))
     assert admin["email"] == "dean@iiitl.ac.in"
     assert server.verify_password("Override@12345", admin["password_hash"])
-    assert run(server.db.users.find_one({"email": "admin@rubaru.ac.in"})) is None
+    assert run(server.db.users.find_one({"email": "admin@campuslink.ac.in"})) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -265,7 +268,7 @@ def test_send_otp_without_resend_key_is_503(api, monkeypatch):
     assert api.post("/api/auth/send-otp", json={"email": "a@iiitl.ac.in"}).status_code == 503
 
 
-def test_send_otp_stores_6_digit_code_with_10_minute_expiry_and_rubaru_email(api, sent_emails):
+def test_send_otp_stores_6_digit_code_with_10_minute_expiry_and_campuslink_email(api, sent_emails):
     response = api.post("/api/auth/send-otp", json={"email": "Asha@IIITL.ac.in"})
     assert response.status_code == 200
     otp_doc = run(server.db.otp_tokens.find_one({"email": "asha@iiitl.ac.in"}))
@@ -274,9 +277,9 @@ def test_send_otp_stores_6_digit_code_with_10_minute_expiry_and_rubaru_email(api
 
     assert len(sent_emails) == 1
     email = sent_emails[0]
-    assert email["subject"] == "Your Rubaru Verification Code"
+    assert email["subject"] == "Your Campuslink Verification Code"
     assert email["to"] == ["asha@iiitl.ac.in"]
-    assert "Rubaru Verification" in email["html"] and otp_doc["otp"] in email["html"]
+    assert "Campuslink Verification" in email["html"] and otp_doc["otp"] in email["html"]
     assert "CampusLink" not in email["html"]
 
 
@@ -502,7 +505,7 @@ def find(user_id, mode, college, wifi=""):
 def test_first_user_waits_second_user_pairs_same_college():
     assert find("u1", "same_college", "IIIT Lucknow") is None
     queue = server.queue_key_for("same_college", college="IIIT Lucknow")
-    assert queue == "rubaru:queue:general:college:iiit-lucknow"
+    assert queue == "campuslink:queue:general:college:iiit-lucknow"
     assert server.matching_queues[queue] == ["u1"]
 
     match = find("u2", "same_college", "IIIT Lucknow")
@@ -750,7 +753,7 @@ def test_stun_binding_request_header():
 
 
 def test_stun_message_integrity_matches_rfc5389_definition():
-    key = hashlib.md5(b"alice:rubaru.test:s3cret").digest()
+    key = hashlib.md5(b"alice:campuslink.test:s3cret").digest()
     txid = b"\x01" * 12
     attrs = server._stun_attr(server.STUN_ATTR_USERNAME, b"alice")
     message = server._stun_message(server.TURN_ALLOCATE_REQUEST, txid, attrs, integrity_key=key)
@@ -766,12 +769,12 @@ def test_stun_message_integrity_matches_rfc5389_definition():
 
 def test_parse_stun_attributes_roundtrip_and_error_code():
     body = (
-        server._stun_attr(server.STUN_ATTR_REALM, b"rubaru.test")
+        server._stun_attr(server.STUN_ATTR_REALM, b"campuslink.test")
         + server._stun_attr(server.STUN_ATTR_NONCE, b"abc")
         + server._stun_attr(server.STUN_ATTR_ERROR_CODE, struct.pack("!HBB", 0, 4, 1) + b"Unauthorized")
     )
     attrs = server._parse_stun_attributes(body)
-    assert attrs[server.STUN_ATTR_REALM] == b"rubaru.test" and attrs[server.STUN_ATTR_NONCE] == b"abc"
+    assert attrs[server.STUN_ATTR_REALM] == b"campuslink.test" and attrs[server.STUN_ATTR_NONCE] == b"abc"
     assert server._stun_error_detail(attrs) == "401 Unauthorized"
     assert server._stun_error_detail({}) == "unknown error"
     assert server._turn_error_hint("401 Unauthorized").startswith("credentials rejected")
@@ -848,14 +851,14 @@ def run_with_redis(redis_url, scenario):
 def test_redis_queue_pairing_pending_handoff_and_namespacing(redis_url):
     async def scenario(redis):
         assert await server.find_match("u1", "same_college", "IIIT Lucknow", "") is None
-        queue = "rubaru:queue:general:college:iiit-lucknow"
+        queue = "campuslink:queue:general:college:iiit-lucknow"
         assert await redis.lrange(queue, 0, -1) == [b"u1"]
         assert 0 < await redis.ttl(queue) <= server.MATCH_QUEUE_TTL_SECONDS
-        assert 0 < await redis.ttl("rubaru:match:queue-state:u1") <= server.MATCH_QUEUE_TTL_SECONDS
+        assert 0 < await redis.ttl("campuslink:match:queue-state:u1") <= server.MATCH_QUEUE_TTL_SECONDS
 
         match = await server.find_match("u2", "same_college", "IIIT Lucknow", "")
         assert match["matched_user_id"] == "u1" and match["is_initiator"] is True
-        assert 0 < await redis.ttl("rubaru:match:pending:u1") <= server.MATCH_PENDING_TTL_SECONDS
+        assert 0 < await redis.ttl("campuslink:match:pending:u1") <= server.MATCH_PENDING_TTL_SECONDS
         pending = await server.get_pending_match("u1")
         assert pending["matched_user_id"] == "u2" and pending["call_id"] == match["call_id"]
         assert await server.get_pending_match("u1") is None  # consumed exactly once
@@ -885,7 +888,7 @@ def test_redis_rate_limiter_and_presence(redis_url):
         with pytest.raises(server.HTTPException) as excinfo:
             await server.enforce_rate_limit("bench-key", limit_name="match_cancel")
         assert excinfo.value.status_code == 429
-        assert 0 < await redis.ttl("rubaru:rate:bench-key") <= 60
+        assert 0 < await redis.ttl("campuslink:rate:bench-key") <= 60
 
         await server.mark_user_online("u1")
         await server.mark_user_online("u1")  # second tab
@@ -980,8 +983,8 @@ def test_webrtc_signaling_relay_end_to_end(live_server):
             assert (await peer_b.next("screen_share")) == {"from_id": a_id, "call_id": call_id, "active": True}
 
             # In-call chat is moderated before relay.
-            await peer_a.sio.emit("chat_message", {"target_id": b_id, "message": "hi from Rubaru!", "call_id": call_id})
-            assert (await peer_b.next("chat_message")) == {"message": "hi from Rubaru!", "from_id": a_id}
+            await peer_a.sio.emit("chat_message", {"target_id": b_id, "message": "hi from Campuslink!", "call_id": call_id})
+            assert (await peer_b.next("chat_message")) == {"message": "hi from Campuslink!", "from_id": a_id}
             await peer_a.sio.emit("chat_message", {"target_id": b_id, "message": "what the fuck", "call_id": call_id})
             assert (await peer_a.next("error"))["detail"] == "Message contains language that is not allowed."
             assert await peer_b.nothing("chat_message")
@@ -1005,7 +1008,7 @@ def test_webrtc_signaling_relay_end_to_end(live_server):
     call = run(server.db.call_history.find_one({"call_id": call_id}))
     assert call["status"] == "ended" and 0 <= call["duration"] <= 5
     message = run(server.db.messages.find_one({"sender_id": a_id}))
-    assert message["content"] == "hi from Rubaru!" and message["receiver_id"] == b_id
+    assert message["content"] == "hi from Campuslink!" and message["receiver_id"] == b_id
     incident = run(server.db.moderation_incidents.find_one({"user_id": a_id}))
     assert incident["field_name"] == "chat_message"
 
@@ -1270,7 +1273,7 @@ def test_redis_concurrent_arrivals_pair_everyone_exactly_once(redis_url):
 
 def test_redis_waiting_repair_and_claim(redis_url):
     async def scenario(redis):
-        queue = "rubaru:queue:general:college:iiit-lucknow"
+        queue = "campuslink:queue:general:college:iiit-lucknow"
         for user_id in ("u1", "u2"):
             await server.set_match_queue_state(user_id, queue=queue, mode="same_college",
                                                college="IIIT Lucknow", wifi="")
@@ -1643,13 +1646,13 @@ def test_purpose_list_default_and_unknown_values():
     assert server.normalize_match_purpose("study") == "study"
     for unknown in (None, "", "dating", "STUDY", 7):
         assert server.normalize_match_purpose(unknown) == "general"
-    assert server.queue_key_for("cross_college") == "rubaru:queue:general:global"
-    assert server.queue_key_for("cross_college", purpose="study") == "rubaru:queue:study:global"
+    assert server.queue_key_for("cross_college") == "campuslink:queue:general:global"
+    assert server.queue_key_for("cross_college", purpose="study") == "campuslink:queue:study:global"
     assert server.queue_key_for("same_college", college="IIIT Lucknow", purpose="career") == (
-        "rubaru:queue:career:college:iiit-lucknow"
+        "campuslink:queue:career:college:iiit-lucknow"
     )
     assert server.queue_key_for("same_wifi", wifi="ipv4:10.0.5.0/24", purpose="projects") == (
-        "rubaru:queue:projects:wifi:ipv4-10.0.5.0-24"
+        "campuslink:queue:projects:wifi:ipv4-10.0.5.0-24"
     )
     # An unknown purpose reaching the engine lands in the general queue.
     assert find_for("u1", "cross_college", "IIIT Lucknow", "dating") is None
@@ -1747,13 +1750,13 @@ def test_ice_breakers_follow_the_match_purpose(api, monkeypatch):
         assert response.status_code == 200
         return response.json()["ice_breakers"]
 
-    assert set(server.FALLBACK_ICE_BREAKERS) == set(server.MATCH_PURPOSES)
-    assert set(server.MATCH_PURPOSE_TOPICS) == set(server.MATCH_PURPOSES)
+    assert set(suggestions.FALLBACK_ICE_BREAKERS) == set(server.MATCH_PURPOSES)
+    assert set(suggestions.MATCH_PURPOSE_TOPICS) == set(server.MATCH_PURPOSES)
     for purpose in server.MATCH_PURPOSES:
-        assert ice(purpose) == server.FALLBACK_ICE_BREAKERS[purpose]
+        assert ice(purpose) == suggestions.FALLBACK_ICE_BREAKERS[purpose]
         assert len(ice(purpose)) == 3
-    assert ice() == server.FALLBACK_ICE_BREAKERS["general"]
-    assert ice("dating") == server.FALLBACK_ICE_BREAKERS["general"]
+    assert ice() == suggestions.FALLBACK_ICE_BREAKERS["general"]
+    assert ice("dating") == suggestions.FALLBACK_ICE_BREAKERS["general"]
 
 
 def test_redis_concurrent_arrivals_never_mix_purposes(redis_url):
@@ -1806,3 +1809,78 @@ def test_redis_concurrent_arrivals_never_mix_purposes(redis_url):
     for purpose in purposes:
         left_over = [user for user in chosen if chosen[user] == purpose and user not in seen]
         assert len(left_over) <= 1  # every college is distinct within a pool
+
+
+def test_signup_requires_verification_proof(api, sent_emails):
+    email = "student@iiitl.ac.in"
+    api.post("/api/auth/send-otp", json={"email": email})
+    otp = run(server.db.otp_tokens.find_one({"email": email}))["otp"]
+    proof = api.post("/api/auth/verify-otp", json={"email": email, "otp": otp}).json()
+    body = {"email": email, "name": "Asha", "password": "Test-password"}
+    assert api.post("/api/auth/register", json=body).status_code == 400
+    body["verification_token"] = "invalid"
+    assert api.post("/api/auth/register", json=body).status_code == 400
+    body["verification_token"] = proof["verification_token"]
+    assert api.post("/api/auth/register", json=body).status_code == 200
+
+
+def test_public_profile_fields(api):
+    user, _ = insert_user("first@iiitl.ac.in")
+    _, token = insert_user("second@iiitl.ac.in")
+    response = api.get("/api/users/" + user["user_id"], headers=bearer(token))
+    assert response.status_code == 200
+    assert set(response.json()) == {"user_id", "name", "college", "interests", "looking_for", "bio"}
+
+
+def test_cloudinary_profile_photo(api, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from services import photos
+
+    user, token = insert_user("photo@iiitl.ac.in")
+    path = "/api/users/profile/photo"
+    bad = {"photo": ("test.jpg", b"bad", "image/jpeg")}
+    assert api.post(path, files=bad).status_code == 401
+    monkeypatch.delenv("CLOUDINARY_URL", raising=False)
+    assert api.post(path, headers=bearer(token), files=bad).status_code == 503
+    monkeypatch.setenv("CLOUDINARY_URL", "configured")
+    assert api.post(path, headers=bearer(token), files=bad).status_code == 400
+    calls = []
+
+    def upload(stream, **kwargs):
+        calls.append((Image.open(stream).size, kwargs["public_id"]))
+        return {"secure_url": "https://example.org/photo.jpg"}
+
+    monkeypatch.setattr(photos.cloudinary.uploader, "upload", upload)
+    image = BytesIO()
+    Image.new("RGB", (1024, 512)).save(image, "PNG")
+    result = api.post(path, headers=bearer(token), files={"photo": ("me.png", image.getvalue(), "image/png")})
+    assert result.status_code == 200, result.text
+    assert calls == [((512, 256), "campuslink/profiles/" + user["user_id"])]
+    assert api.get("/api/users/profile", headers=bearer(token)).json()["picture"] == result.json()["picture"]
+
+
+def test_disabled_verification_denies_existing_token(api):
+    user, token = insert_user("off@iiitl.ac.in")
+    run(server.db.users.update_one({"user_id": user["user_id"]}, {"$set": {"email_verified": False}}))
+    assert api.get("/api/auth/me", headers=bearer(token)).status_code == 403
+
+
+def test_admin_seeding_requires_password_and_preserves_student(monkeypatch):
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    run(server.seed_admin())
+    assert run(server.db.users.count_documents({})) == 0
+    student, _ = insert_user("student@iiitl.ac.in")
+    monkeypatch.setenv("ADMIN_EMAIL", student["email"])
+    monkeypatch.setenv("ADMIN_PASSWORD", "only-for-this-test")
+    run(server.seed_admin())
+    assert run(server.db.users.find_one({"email": student["email"]}))["password_hash"] == ""
+
+
+def test_google_callback_disabled_by_default(api):
+    assert api.post("/api/auth/google/callback", json={"session_id": "test"}).status_code == 404
+
+
+def test_password_byte_limit(api):
+    body = {"email": "student@iiitl.ac.in", "password": "x" * 73, "name": "Student"}
+    assert api.post("/api/auth/register", json=body).status_code == 422

@@ -3,7 +3,7 @@
 \chapter{Literature Review}
 \label{Chapter2}
 
-Rubaru draws on four bodies of work: the safety of random video chat, WebRTC media architectures, NAT traversal, and identity and token security. This chapter reviews each, compares representative works, and states the gap the project addresses.
+Campuslink draws on four bodies of work: the safety of random video chat, WebRTC media architectures, NAT traversal, and identity and token security. This chapter reviews each, compares representative works, and states the gap the project addresses.
 
 \section{Random Video Chat: Misuse and Moderation}
 \label{sec:ch2-safety}
@@ -17,7 +17,7 @@ Gillespie argues that moderation is a defining function of a platform, resting o
 
 The W3C WebRTC API exposes \texttt{RTCPeerConnection} for media and data transport between browsers~\cite{w3c2024webrtc}, and the IETF defines the protocol suite~\cite{rfc8825}. Negotiation follows JSEP: one side creates an SDP \emph{offer}, the other an \emph{answer}, and network candidates are exchanged alongside them~\cite{rfc8829}. The signalling transport is left to the application; a persistent WebSocket~\cite{rfc6455} is a common choice. Runtime statistics are exposed through \texttt{getStats()}~\cite{w3c2025webrtcstats} and screen capture through \texttt{getDisplayMedia()}~\cite{w3c2023screencapture}.
 
-In a \emph{peer-to-peer} topology each participant sends media directly to the other; for a two-party call this is the shortest path and needs no media server. A \emph{Selective Forwarding Unit} (SFU) receives one stream per participant and forwards it without transcoding, which scales multi-party conferences: Grozev et al.\ forward only the most recently active speakers~\cite{grozev2015lastn}, and Andr\'e et al.\ load-test and compare five open-source SFUs~\cite{andre2018comparative}. Jansen et al.\ find that WebRTC flows take a slightly larger share of capacity than competing TCP flows and that performance over wireless links falls short~\cite{jansen2018performance}. For one-to-one random chat this points to a \emph{P2P-first} design that uses server-mediated paths only when the direct path fails. Rubaru's optional managed provider, Daily, exposes that choice as a room property (\texttt{sfu\_switchover})~\cite{dailyRoomsAPI}.
+In a \emph{peer-to-peer} topology each participant sends media directly to the other; for a two-party call this is the shortest path and needs no media server. A \emph{Selective Forwarding Unit} (SFU) receives one stream per participant and forwards it without transcoding, which scales multi-party conferences: Grozev et al.\ forward only the most recently active speakers~\cite{grozev2015lastn}, and Andr\'e et al.\ load-test and compare five open-source SFUs~\cite{andre2018comparative}. Jansen et al.\ find that WebRTC flows take a slightly larger share of capacity than competing TCP flows and that performance over wireless links falls short~\cite{jansen2018performance}. For one-to-one random chat this points to a \emph{P2P-first} design that uses server-mediated paths only when the direct path fails. Campuslink's optional managed provider, Daily, exposes that choice as a room property (\texttt{sfu\_switchover})~\cite{dailyRoomsAPI}.
 
 \section{NAT Traversal: STUN, TURN and ICE}
 \label{sec:ch2-nat}
@@ -59,16 +59,16 @@ bcrypt~\cite{provos1999bcrypt}; RFC~8725~\cite{rfc8725}; NIST~\cite{nist2017sp80
 \end{tabularx}
 \end{table}
 
-\paragraph{Why a tutorial clone is not enough.} Many online tutorials build an ``Omegle clone'' in a few hundred lines: a single server process keeps waiting sockets in memory, pairs the first two, and forwards one offer and one answer. Table~\ref{tab:tutorial} contrasts that baseline with what Rubaru had to build. Each row is a failure the baseline exhibits in real use.
+\paragraph{Why a tutorial clone is not enough.} Many online tutorials build an ``Omegle clone'' in a few hundred lines: a single server process keeps waiting sockets in memory, pairs the first two, and forwards one offer and one answer. Table~\ref{tab:tutorial} contrasts that baseline with what Campuslink had to build. Each row is a failure the baseline exhibits in real use.
 
 \begin{table}[htbp]
 \centering
-\caption{A typical WebRTC random-chat tutorial against Rubaru.}
+\caption{A typical WebRTC random-chat tutorial against Campuslink.}
 \label{tab:tutorial}
 \footnotesize
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.17\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
 \toprule
-\textbf{Concern} & \textbf{Tutorial baseline} & \textbf{Rubaru} \\
+\textbf{Concern} & \textbf{Tutorial baseline} & \textbf{Campuslink} \\
 \midrule
 Identity & Anonymous socket & Institutional domain policy, attempt-capped OTP, bcrypt, rotating refresh tokens with reuse detection \\
 Matching & First two waiting sockets, one process & Mode-specific Redis queues shared by two instances; atomic claim; cross-college and block constraints; repair of simultaneous arrivals \\
@@ -87,4 +87,4 @@ Evidence & Manual try-out & 146 backend and 19 frontend tests, two-browser WebRT
     \item \textbf{An operational connectivity policy.} The standards define ICE, STUN and TURN~\cite{rfc8445,rfc5389,rfc5766} but leave to the application when to restart, when to relay, when to leave WebRTC for a managed provider, and how to prove that relay credentials work.
     \item \textbf{Measured evidence.} Such a design must be validated end to end: matchmaking invariants under concurrency, classifier accuracy, signalling correctness and a real browser call.
 \end{enumerate}
-Rubaru addresses G1--G4 in one deployable system. Chapter~\ref{Chapter3} formalises the problems and presents the method.
+Campuslink addresses G1--G4 in one deployable system. Chapter~\ref{Chapter3} formalises the problems and presents the method.

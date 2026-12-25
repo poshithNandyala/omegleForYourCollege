@@ -1,15 +1,27 @@
-# Rubaru
+# Campuslink - Real-Time Student Networking Platform
 
 **Verified cross-campus video networking for college students.**  
 Match face-to-face in seconds with students from your own campus or across India—gated by college-email OTP verification, backed by server-enforced safety, and engineered for multi-instance scale.
 
-**Live App:** [omegleforyourcollege.onrender.com](https://omegleforyourcollege.onrender.com/)
-
 ---
 
-## Why Rubaru?
+## How Campuslink works
 
-Anonymous random video chat is spontaneous, but zero accountability leads to bots and abuse. Professional networks and meeting links are accountable, but never spontaneous. **Rubaru** combines instant random matching (`Next` skips straight to a new peer) with campus-level identity and server-side safety:
+React calls the FastAPI REST API for signup, profiles and matching. A student enters an email code sent through Resend. The verification response includes a short-lived `verification_token` that the client must include in registration. The code confirms access to a supported college mailbox. It does not establish enrollment status. JWTs authenticate subsequent requests.
+
+The server queues students by mode and purpose and selects the next eligible peer. Socket.IO carries match notifications, chat and WebRTC signaling. WebRTC carries audio and video directly when possible or through TURN. Redis shares queue and connection state between instances. MongoDB stores accounts, friendships and history.
+
+### Profile photos
+
+Set CLOUDINARY_URL in backend/.env or the API service's private environment, then restart the backend. Leave it blank to disable uploads. The authenticated POST /api/users/profile/photo endpoint accepts a multipart photo field (JPEG, PNG or WebP, up to 5 MB and 16 megapixels). The server resizes to 512 pixels on the longest edge, stores a JPEG in Cloudinary and saves its public HTTPS URL in MongoDB. Uploading again replaces the previous photo.
+
+### Existing deployments
+
+Keep the existing DB_NAME and REDIS_NAMESPACE to retain access to existing state. Review service names before applying render.yaml. Deploy frontend and backend together for the signup token change. The benchmark results document an earlier build. Current screenshots use synthetic camera feeds. Back up the database before migrating. Ensure the otp_tokens collection has at most one record per email before startup creates its unique index. Existing accounts must have email_verified set to true to sign in. Review legacy accounts and verify their addresses before enabling them.
+
+## Why Campuslink?
+
+Anonymous random video chat is spontaneous, but zero accountability leads to bots and abuse. Professional networks and meeting links are accountable, but never spontaneous. **Campuslink** combines queue-based matching (`Next` skips straight to a new peer) with campus-level identity and server-side safety:
 
 - **College-Email Gate:** Only Indian academic domains (`.ac.in`, `.edu.in`, `.ernet.in`, and 116+ whitelisted institute domains) can register, verified with a 6-digit one-time code.
 - **Identity Privacy:** Matched peers see your name, college, bio, and interests—never your email address.
@@ -21,7 +33,7 @@ Anonymous random video chat is spontaneous, but zero accountability leads to bot
 
 | Area | What Is Implemented |
 | :--- | :--- |
-| **Authentication & Recovery** | College-domain label validation, 6-digit Resend OTP signup, `bcrypt` password hashing, brute-force lockouts, 12h JWT access tokens (`tv` session versioning), 30d single-use rotating refresh tokens with reuse detection, and OTP-verified **Forgot Password** (`/forgot-password`) with full session revocation. Optional Google OAuth (`REACT_APP_ENABLE_GOOGLE_OAUTH=true`). |
+| **Authentication & Recovery** | College-domain label validation, 6-digit Resend OTP signup, `bcrypt` password hashing, brute-force lockouts, 12h JWT access tokens (`tv` session versioning), 30d single-use rotating refresh tokens with reuse detection, and OTP-verified **Forgot Password** (`/forgot-password`) with full session revocation. Optional Google OAuth requires both frontend and backend configuration. |
 | **Matchmaking** | Three modes: **Same College**, **Same Network** (egress `/24` + hashed local subnet fingerprint), and **Cross-College**. Instant `Next` skip automatically re-queues the skipped peer. |
 | **Video, Audio & Screen Share** | Up to 720p30 capture, `RTCRtpSender.replaceTrack` desktop screen sharing without renegotiation, live RTT & packet-loss badge via `getStats()`, and a 10-second pre-call **Connection Test** (`/api/turn-check`). |
 | **Connectivity Recovery** | Automatic forward-only recovery ladder on strict campus NATs: **STUN (P2P)** → **ICE Restart** → **Forced TURN Relay** → optional **Daily SFU** fallback. |
@@ -32,7 +44,7 @@ Anonymous random video chat is spontaneous, but zero accountability leads to bot
 
 ## System Architecture
 
-Render runs two identical stateless API instances behind a reverse proxy. All ephemeral state lives in **Redis** and all durable records live in **MongoDB Atlas**, while media flows directly peer-to-peer.
+The Render blueprint defines two API instances behind a reverse proxy. Redis coordinates matchmaking and presence. MongoDB stores application records. Cloudinary stores uploaded photos when configured.
 
 ```mermaid
 flowchart LR
@@ -42,19 +54,20 @@ flowchart LR
     API <-->|"Queues, Claims, Presence, Rate Limits, Pub/Sub"| R[("Redis")]
     API <-->|"Users, Calls, Blocks, Reports, Tokens"| M[("MongoDB Atlas")]
     API -->|"OTP & Reset Emails"| RS["Resend"]
+    API -->|"Profile photos"| CDN["Cloudinary"]
     A -.->|"Strict NAT Fallback"| TURN["STUN / TURN (optional Daily SFU)"]
     B -.->|"Strict NAT Fallback"| TURN
 ```
 
 ### Tech Stack
 
-| Layer | Technology | Role in Rubaru |
+| Layer | Technology | Role in Campuslink |
 | :--- | :--- | :--- |
-| **Frontend** | React 18, Tailwind CSS, Framer Motion, Axios, `socket.io-client` | Single-page client, WebRTC call lifecycle, automatic 401 refresh deduplication, connection test |
-| **Backend** | FastAPI, `python-socketio` (ASGI), Uvicorn | 36 REST endpoints and 13 Socket.IO events in one async process |
+| **Frontend** | React 18, Vite, Tailwind CSS, Framer Motion, Axios, `socket.io-client` | Single-page client, WebRTC call lifecycle, automatic 401 refresh deduplication, connection test |
+| **Backend** | FastAPI, `python-socketio` (ASGI), Uvicorn | 37 REST endpoints and 13 Socket.IO events in one async process |
 | **Shared Live State** | Redis (`redis.asyncio`, `AsyncRedisManager`) | Atomic matchmaking claims, readiness barriers, cross-server Socket.IO routing, block-cache invalidation, rate limits |
 | **Database** | MongoDB Atlas (`motor`) | Users, call history, friends, DMs, blocks, reports, moderation incidents, and TTL-indexed OTP/reset/refresh tokens |
-| **Media & Email** | Browser WebRTC, STUN/TURN, Daily (optional), Resend | Encrypted P2P media, RFC 5389/5766 TURN allocation verification, transactional OTP & password-reset emails |
+| **Media & Email** | Browser WebRTC, STUN/TURN, Daily (optional), Cloudinary, Resend | Encrypted P2P media, RFC 5389/5766 TURN allocation verification, transactional OTP & password-reset emails |
 
 ---
 
@@ -69,22 +82,25 @@ flowchart LR
 ## Repository Layout
 
 ```text
-├── backend/
-│   ├── server.py                         # FastAPI + Socket.IO app (36 REST routes, 13 socket events)
-│   ├── .env.example                      # Backend environment template
-│   ├── requirements.txt                  # Production dependencies
-│   ├── requirements-dev.txt              # Test & benchmark dependencies
-│   └── tests/
-│       ├── test_rubaru_unit_and_api.py   # 149 unit, API, security, signaling, and Redis tests
-│       ├── benchmark_metrics.py          # Matchmaking, moderation, cache & STUN/TURN benchmarks
-│       └── _stun_loopback.py             # Loopback STUN/TURN responder for offline verification
-├── frontend/
-│   ├── src/App.js                        # React SPA (Auth, Dashboard, VideoCall, Friends, History, Profile)
-│   ├── src/App.test.js                   # 22 Jest + React Testing Library tests
-│   └── package.json
-├── e2e/                                  # Headless Chromium two-browser WebRTC E2E test (e2e/run.sh)
-├── test_reports/                         # Recorded benchmark & two-browser E2E JSON outputs
-└── render.yaml                           # Render Blueprint (API x2, Static Web, Redis Key Value)
+backend/
+  server.py               ASGI entry point and router registration
+  runtime.py              Shared configuration, lifecycle, auth and queue logic
+  schemas.py              Request validation and shared profile fields
+  routes/                 Auth, profiles, friends, matching, signaling, calls,
+                          safety, suggestions, study sessions and health
+  services/               Database indexes, RTC diagnostics and Cloudinary
+  tests/                  API, signaling, Redis tests and benchmarks
+frontend/
+  index.html              Vite entry document
+  src/App.jsx             React routing
+  src/auth/               Authentication state and session renewal
+  src/pages/              Landing, login, signup, OAuth and dashboard
+  src/components/         Calls, matching, network test, friends and profiles
+  src/lib/                API configuration and WebRTC helpers
+  src/App.test.jsx        Browser component tests
+e2e/                      Two-browser WebRTC test with simulated media
+test_reports/             Historical test and benchmark results
+render.yaml               API, web and Redis deployment template
 ```
 
 ---
@@ -92,7 +108,7 @@ flowchart LR
 ## Local Development Setup
 
 ### Prerequisites
-- **Python 3.13+** and **Node.js 18+**
+- **Python 3.11 or 3.13** and **Node.js 24**
 - **MongoDB** connection string (or Atlas cluster) and **Resend** API key for live email OTPs
 - Optional: **Redis** (`REDIS_URL` — if unset in `APP_ENV=development`, `server.py` uses built-in in-memory fallbacks)
 
@@ -107,24 +123,24 @@ copy .env.example .env   # Fill in MONGO_URL, JWT_SECRET, RESEND_API_KEY, RESEND
 uvicorn server:app --host 0.0.0.0 --port 8001 --reload
 ```
 
-> **Development note:** Placeholder domains `test.edu.in` and `college.ac.in` are accepted only when `APP_ENV=development`. Set `REACT_APP_ENABLE_GOOGLE_OAUTH=true` in `frontend/.env` to display the optional Google sign-in button.
+> **Development note:** Placeholder domains `test.edu.in` and `college.ac.in` are accepted only when `APP_ENV=development`. Only enable the hosted Google sign-in integration on a provisioned deployment. Set ENABLE_GOOGLE_OAUTH=true on the API and REACT_APP_ENABLE_GOOGLE_OAUTH=true in frontend/.env. Admin seeding requires an explicit ADMIN_PASSWORD.
 
 ### 2. Start the Frontend
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npm start
 ```
 
-The frontend runs on `http://localhost:3000` and defaults its API/Socket URL to `http://<current-browser-host>:8001` (override via `REACT_APP_BACKEND_URL`), supporting same-LAN multi-device testing out of the box (use HTTPS on mobile devices for camera/mic permissions).
+The frontend runs on `http://localhost:3000` and defaults its API/Socket URL to `http://<current-browser-host>:8001` (override via `REACT_APP_BACKEND_URL`), with HOST=0.0.0.0 in frontend/.env for LAN testing. Use HTTPS for camera and microphone access on mobile devices.
 
 ---
 
 ## Testing & Benchmarks
 
-**Backend (`pytest`, 149 tests):**  
-Runs offline using `mongomock-motor`, in-memory Redis fallbacks, stubbed Resend, a loopback STUN/TURN responder, and a live `uvicorn` ASGI server for WebSocket signaling tests. (6 Redis-specific tests require `redis-server` on `PATH` and skip cleanly otherwise.)
+**Backend (pytest)**
+Runs offline using `mongomock-motor`, in-memory Redis fallbacks, stubbed Resend, a loopback STUN/TURN responder, and a live `uvicorn` ASGI server for WebSocket signaling tests. (7 Redis-specific tests require `redis-server` on `PATH` and skip cleanly otherwise.)
 
 ```powershell
 cd backend
@@ -132,12 +148,11 @@ pip install -r requirements-dev.txt
 python -m pytest -v
 ```
 
-**Frontend (22 Jest tests, ESLint, production build):**
+**Frontend (Vitest, React Testing Library and Vite)**
 
 ```powershell
 cd frontend
-npm test -- --watchAll=false
-npx eslint src --ext .js,.jsx
+npm test
 npm run build
 ```
 
@@ -158,11 +173,11 @@ python tests/benchmark_metrics.py
 
 ## Deployment (Render Blueprint)
 
-[render.yaml](render.yaml) deploys `rubaru-api` (2 Python instances), `rubaru-web` (React static site), and `rubaru-cache` (Redis Key Value) with `autoDeployTrigger: commit`.
+[render.yaml](render.yaml) deploys `campuslink-api` (2 Python instances), `campuslink-web` (React static site), and `campuslink-cache` (Redis Key Value) with `autoDeployTrigger: commit`.
 
 1. Create a **Render Blueprint** from this repository.
-2. Configure secrets in Render: `MONGO_URL`, `RESEND_API_KEY`, `RESEND_FROM`, `CORS_ORIGINS`, `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` (or `METERED_APP_NAME` + `METERED_API_KEY`), and optional `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `EMERGENT_LLM_KEY`.
-3. Set `REACT_APP_BACKEND_URL` on `rubaru-web` to the `rubaru-api` URL, and allow Render egress IPs in **MongoDB Atlas Network Access**.
+2. Set DB_NAME and REDIS_NAMESPACE to campuslink for a fresh deployment or preserve their current values on an existing service. Configure CLOUDINARY_URL for uploads. Supply the other secrets in Render including `MONGO_URL`, `RESEND_API_KEY`, `RESEND_FROM`, `CORS_ORIGINS`, `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` (or `METERED_APP_NAME` + `METERED_API_KEY`), and optional `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `EMERGENT_LLM_KEY`.
+3. Set `REACT_APP_BACKEND_URL` on `campuslink-web` to the `campuslink-api` URL, and allow Render egress IPs in **MongoDB Atlas Network Access**.
 4. Verify `/api/health` returns `database_connected: true`, `redis_connected: true`, and `turn_enabled: true`.
 
 > **Production defaults:** `REQUIRE_REDIS_IN_PRODUCTION=true`, `REQUIRE_TURN_IN_PRODUCTION=true`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=none`, and `TRUST_PROXY_HEADERS=true`.

@@ -21,13 +21,13 @@ def fresh_state(monkeypatch):
 
 @pytest.fixture
 def api(monkeypatch):
-    """TestClient over the real ASGI entrypoint (`server.app`, the Socket.IO
+    """TestClient over the real ASGI entrypoint (`server.socket_app`, the Socket.IO
     wrapper uvicorn serves). Entering the context runs the real FastAPI
     lifespan: config validation, index creation and admin seeding, against an
     in-memory Motor client instead of MongoDB Atlas."""
     mongo = AsyncMongoMockClient()
     monkeypatch.setattr(server, "AsyncIOMotorClient", lambda *args, **kwargs: mongo)
-    with TestClient(server.app) as client:
+    with TestClient(server.socket_app) as client:
         yield client
 
 
@@ -45,7 +45,7 @@ def redis_url():
 
 @pytest.fixture
 def live_server(monkeypatch):
-    """Serve the real ASGI app (`server.app`) with uvicorn on a free loopback
+    """Serve the real ASGI app (`server.socket_app`) with uvicorn on a free loopback
     port in a background thread, with the real lifespan and an in-memory
     Motor client. Yields the base URL."""
     import socket
@@ -61,7 +61,7 @@ def live_server(monkeypatch):
         port = probe.getsockname()[1]
 
     uvicorn_server = uvicorn.Server(
-        uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="warning", loop="asyncio")
+        uvicorn.Config(server.socket_app, host="127.0.0.1", port=port, log_level="warning", loop="asyncio")
     )
     thread = threading.Thread(target=uvicorn_server.run, daemon=True)
     thread.start()

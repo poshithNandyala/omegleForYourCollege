@@ -16,7 +16,7 @@ over HTTP and Socket.IO, with a real WebRTC call between two browsers.
   push and with polling only.
 
 ```bash
-e2e/run.sh 15 /tmp/rubaru-shots
+e2e/run.sh 15 /tmp/campuslink-shots
 ```
 
 Requirements: the backend virtualenv (`backend/.venv` with

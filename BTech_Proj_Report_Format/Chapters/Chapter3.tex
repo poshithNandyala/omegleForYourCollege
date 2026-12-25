@@ -10,7 +10,7 @@ This chapter turns the problem statement into precise requirements and presents 
 \section{Identity and Verification Model}
 \label{sec:ch3-verification-model}
 
-Rubaru approximates ``is a student'' by ``controls an inbox at an academic domain'' (gap G1).
+Campuslink approximates ``is a student'' by ``controls an inbox at an academic domain'' (gap G1).
 
 \paragraph{Domain acceptance.} Write the domain of $e$ as $d = \ell_1.\ell_2.\cdots.\ell_n$ and its suffixes of at least two labels as $s_i = \ell_i.\cdots.\ell_n$ for $1 \le i < n$ (so $s_1 = d$). With a whitelist $\mathcal{W}$ of 113 institutional domains, the suffix set $\Sigma = \{\texttt{.ac.in}, \texttt{.edu.in}, \texttt{.ernet.in}\}$ and the development-only test domains $\mathcal{T}$, the server accepts
 \begin{equation}
@@ -189,11 +189,11 @@ Figure~\ref{fig:architecture} shows the deployed system. The React~18 client is 
 \node[svc] (sock) at (7.2,-1.0) {\textbf{python-socketio}: 13 events\\registration, signalling, chat;\\server push of \texttt{match\_found}};
 \begin{scope}[on background layer]
 \node[draw, dashed, rounded corners=3pt, fill=orange!3, inner sep=7pt, fit=(rest)(sock),
-      label={[font=\scriptsize\bfseries]above:rubaru-api: one uvicorn ASGI app (2 instances)}] (api) {};
+      label={[font=\scriptsize\bfseries]above:campuslink-api: one uvicorn ASGI app (2 instances)}] (api) {};
 \end{scope}
 \node[client] (A) at (0, 1.6) {\textbf{Browser A}\\React 18 SPA\\\texttt{getUserMedia},\\\texttt{RTCPeerConnection},\\socket.io-client, axios};
 \node[client] (B) at (0,-2.4) {\textbf{Browser B}\\React 18 SPA\\\texttt{getUserMedia},\\\texttt{RTCPeerConnection},\\socket.io-client, axios};
-\node[svc, text width=3.4cm] (web) at (0, 4.6) {\textbf{rubaru-web}\\static site (React build)};
+\node[svc, text width=3.4cm] (web) at (0, 4.6) {\textbf{campuslink-web}\\static site (React build)};
 \node[store] (mongo) at (13.8, 0.9) {\textbf{MongoDB}\\13 collections\\25 indexes (5 TTL)};
 \node[store] (redis) at (13.8,-1.9) {\textbf{Redis}\\queues, claims, pending\\matches, presence, rate\\limits, Socket.IO and\\block-cache pub/sub};
 \draw[darr] (A.east) -- node[lab, above, text width=2.2cm, align=center, pos=0.45]{HTTPS (REST)\\WSS (Socket.IO)} (A.east -| api.west);
@@ -244,7 +244,7 @@ Figure~\ref{fig:signaling} traces one call. A waiting user A is paired by the ar
     lbl/.style={above, font=\footnotesize, inner sep=1.5pt},
 ]
 \node[actor] (A) at (0,0) {\textbf{Browser A}\\waits first; answerer};
-\node[actor] (S) at (6.5,0) {\textbf{Rubaru server}\\FastAPI, Socket.IO, Redis};
+\node[actor] (S) at (6.5,0) {\textbf{Campuslink server}\\FastAPI, Socket.IO, Redis};
 \node[actor] (B) at (13,0) {\textbf{Browser B}\\arrives second; initiator};
 \foreach \x in {0,6.5,13} \draw[gray, densely dotted, thick] (\x,-0.5) -- (\x,-11.3);
 \draw[msg] (0,-1.0) -- node[lbl]{\texttt{POST /api/match/find}} (6.5,-1.0);

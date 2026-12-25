@@ -1,13 +1,13 @@
-"""Shared bootstrap for the Rubaru backend tests and benchmarks.
+"""Shared bootstrap for the Campuslink backend tests and benchmarks.
 
-`server.py` reads its configuration from the environment at import time (and
+`runtime.py` reads its configuration from the environment at import time (and
 calls `load_dotenv()`, which never overrides variables that already exist).
 Forcing a known, offline configuration here keeps the tests hermetic even on
 a developer machine whose `backend/.env` points at real MongoDB / Redis /
 Resend / TURN services:
 
 * MongoDB is replaced by `mongomock_motor` (an in-memory Motor implementation).
-* `REDIS_URL` is blank, so server.py uses its built-in in-memory fallbacks for
+* `REDIS_URL` is blank, so runtime.py uses its built-in in-memory fallbacks for
   queues, pending matches, presence and rate limits.
 * Every third-party key (Resend, Metered, Daily, Emergent) is blank.
 """
@@ -21,10 +21,14 @@ REPO_ROOT = BACKEND_DIR.parent
 
 TEST_ENVIRONMENT = {
     "APP_ENV": "development",
-    "JWT_SECRET": "rubaru-test-only-jwt-secret-0123456789abcdef",
+    "ADMIN_EMAIL": "admin@campuslink.ac.in",
+    "ADMIN_PASSWORD": "offline-test-only",
+    "CLOUDINARY_URL": "",
+    "ENABLE_GOOGLE_OAUTH": "false",
+    "JWT_SECRET": "campuslink-test-only-jwt-secret-0123456789abcdef",
     # Never contacted: tests swap the Motor client for mongomock before use.
-    "MONGO_URL": "mongodb://127.0.0.1:1/rubaru-tests-unused",
-    "DB_NAME": "rubaru_test",
+    "MONGO_URL": "mongodb://127.0.0.1:1/campuslink-tests-unused",
+    "DB_NAME": "campuslink_test",
     "REDIS_URL": "",
     "RESEND_API_KEY": "",
     "EMERGENT_LLM_KEY": "",
@@ -47,7 +51,7 @@ def load_server():
         sys.path.insert(0, str(BACKEND_DIR))
     import server  # noqa: WPS433 (import inside function is intentional)
 
-    return server
+    return server.rt
 
 
 def reset_in_memory_state(server) -> None:
